@@ -276,16 +276,20 @@ export interface CacheTurn {
 
 /**
  * The `/api/widgets-cache-turns?session=<id>` payload: the WHOLE session's cache
- * hit rate per turn, folded on the HOST from the live session store's event log.
+ * hit rate per turn AND its landed compactions, both folded on the HOST from the
+ * live session store's event log.
  *
  * WHY IT EXISTS: the client's transcript window is paginated (加载更多), and the
  * fold over `useChat().legacy.nodes` only sees the pages the reader has loaded —
  * so a long session shows a truncated history with no hint that earlier turns are
- * missing. The host holds the full log, so one answer here is complete.
+ * missing. The host holds the full log, so one answer here is complete. The same
+ * pagination hid every compaction checkpoint older than the loaded tail page, so
+ * the 上下文压缩 card counted 0 while the session had folded twice; `compactions`
+ * is that same fold over the whole log.
  *
  * `available: false` is a legitimate answer (an old host without the route, or a
- * session this process does not hold), never a transport error: the card then
- * falls back to its own loaded-window fold instead of blanking.
+ * session this process does not hold), never a transport error: the cards then
+ * fall back to their own loaded-window folds instead of blanking.
  */
 export interface CacheTurns {
   available: boolean
@@ -294,6 +298,9 @@ export interface CacheTurns {
   /** Where the fold came from (diagnostics; not for display). */
   source?: string
   turns?: CacheTurn[]
+  /** Every landed automatic compaction in the session log. Absent on an older
+   *  host that predates this field — the card then folds its loaded window. */
+  compactions?: CompactionSummary | null
 }
 
 /**

@@ -358,6 +358,39 @@ export function deriveCompaction(settled: ReadonlyArray<any>): CompactionSummary
   return { count, reclaimed, items, recent: events.slice(0, COMPACTION_HISTORY) }
 }
 
+/**
+ * Normalize the host's whole-log compaction fold (the `compactions` field of the
+ * `/api/widgets-cache-turns` payload).
+ *
+ * This is a WIRE value, not a typed same-process one: an older host predates the
+ * field, and a route that fails mid-write can hand back anything. Unknown members
+ * are dropped and a row whose timestamp is unusable is dropped with them, so a card
+ * never prints a row that cannot name when it happened. `null` means "the host did
+ * not answer this" — NOT "no compactions" (which is a count of 0).
+ *
+ * @param value - the raw payload field (any).
+ * @returns the normalized summary, or null when there is nothing trustworthy.
+ */
+export function normalizeCompactions(value: unknown): CompactionSummary | null {
+  if (value === null || value === undefined || typeof value !== 'object') return null
+  const v = value as Record<string, unknown>
+  if (typeof v.count !== 'number' || !Number.isFinite(v.count) || v.count < 0) return null
+  const finite = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? n : 0)
+  const rows: CompactionSummary['recent'] = Array.isArray(v.recent)
+    ? v.recent.flatMap((raw): CompactionSummary['recent'] => {
+        if (raw === null || typeof raw !== 'object') return []
+        const r = raw as Record<string, unknown>
+        if (typeof r.at !== 'number' || !Number.isFinite(r.at)) return []
+        return [{
+          at: r.at,
+          reclaimed: typeof r.reclaimed === 'number' && Number.isFinite(r.reclaimed) ? r.reclaimed : null,
+          items: typeof r.items === 'number' && Number.isFinite(r.items) ? r.items : null,
+        }]
+      })
+    : []
+  return { count: Math.floor(v.count), reclaimed: finite(v.reclaimed), items: finite(v.items), recent: rows }
+}
+
 /** How many TURNS the 缓存趋势 sparkline keeps (one point per conversation turn). */
 export const CACHE_SERIES_LIMIT = 30
 

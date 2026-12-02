@@ -309,6 +309,18 @@
   "status": 200,
   "shape": {
    "available": true,
+   "compactions": {
+    "count": 0,
+    "items": 0,
+    "recent": [
+     {
+      "at": 0,
+      "items": 0,
+      "reclaimed": 0
+     }
+    ],
+    "reclaimed": 0
+   },
    "source": "s",
    "turns": [
     {

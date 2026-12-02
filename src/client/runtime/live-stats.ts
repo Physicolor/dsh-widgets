@@ -22,6 +22,7 @@
 
 import { DEFAULT_TZ, buildHeatmapGrid, loadHeatmapStore } from '../lib/heatmap-accounting'
 import type { WidgetStats } from '../lib/contract/types'
+import { normalizeCompactions } from '../data/session-stats'
 import type { BridgeSnapshot } from './bridge'
 import type { Prefs } from './prefs'
 
@@ -61,6 +62,11 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
   const poolModes = (snap.usageMulti?.keys.length ?? 0) > 1
     ? ['total', ...snap.usageMulti!.keys.map((entry, i) => entry.label || `Key ${i + 1}`)]
     : undefined
+  // The WHOLE session's compaction fold (same host answer as `cacheTurns`).
+  // `snap.stats.compactions` only knows what the client has paged in, and the
+  // 上下文压缩 counter has to read 2 for a session that folded twice whether or
+  // not 加载更多 was pressed — so the host's fold wins whenever it is present.
+  const hostCompactions = normalizeCompactions(snap.cacheTurns?.compactions)
   return {
     ...base,
     usageData: snap.usageData,
@@ -75,6 +81,7 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
     // The WHOLE session's per-turn cache reading (host route). Copied ahead of
     // `snap.stats`'s own loaded-window fold, which the card only falls back to.
     cacheTurns: snap.cacheTurns,
+    ...(hostCompactions !== null ? { compactions: hostCompactions } : {}),
     github: snap.github,
     githubError: snap.githubError,
     deepseekBalance: snap.deepseekBalance,

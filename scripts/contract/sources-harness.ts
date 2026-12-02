@@ -44,6 +44,10 @@ expect('an installed sys card polls the sys family', ids(['sys-cpu@2x2']), ['sys
 expect('an installed cc card polls cc + the scoped day map', ids(['cc-windows@2x2']), ['cc', 'cc-daily', 'usage-daily'])
 expect('session-cost declares source cc AND reads the price table', ids(['session-cost@2x2']), ['cc', 'cc-daily', 'pricing', 'usage-daily'])
 expect('two families on the rail share one poller each', ids(['usage-rings@2x2', 'cc-windows@2x2', 'cache@2x2']), ['cc', 'cc-daily', 'usage', 'usage-daily'])
+// Both readers of the whole-session fold: the cache line AND the compaction
+// counter, which has the same pagination blind spot (see family/session/adapter.ts).
+expect('a context card polls the whole-session fold', ids(['context@2x2']), ['cache-turns'])
+expect('a cache-trend card polls the whole-session fold', ids(['cache-trend@2x2']), ['cache-turns'])
 
 // ── 2. instance resolution ───────────────────────────────────────────────────
 const sysPrefs = prefs(['sys-cpu@2x2', 'sys-gpu@2x2', 'cache@2x2'])
@@ -53,6 +57,8 @@ const daily = adapterFor('usage-daily')!
 expect('the machine day map is fed by the usage AND cc families', instancesFor(daily, prefs(['usage-rings@2x2', 'cc-windows@2x2'])), ['usage-rings@2x2', 'cc-windows@2x2'])
 const ccDaily = adapterFor('cc-daily')!
 expect('the scoped day map is fed by the cc family only', instancesFor(ccDaily, prefs(['usage-rings@2x2', 'cc-windows@2x2'])), ['cc-windows@2x2'])
+const wholeSession = adapterFor('cache-turns')!
+expect('the whole-session fold is fed by both of its cards', instancesFor(wholeSession, prefs(['cache-trend@2x2', 'context@2x2', 'cache@2x2'])), ['cache-trend@2x2', 'context@2x2'])
 
 // ── 3. tick context ──────────────────────────────────────────────────────────
 const tick = makeTick(sys, 'poll', prefs(['sys-cpu@2x2'], { 'sys-cpu@2x2': { interval: 'custom', intervalCustom: 30 } }), {} as never, false, 1234)

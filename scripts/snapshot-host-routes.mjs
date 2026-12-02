@@ -118,8 +118,10 @@ const ctx = {
     },
   },
   get(name) {
-    // The per-turn cache route reads the LIVE session store; one fixed session
-    // exercises the real fold (two requests in turn 1, one that missed in turn 2).
+    // The per-session fold route reads the LIVE session store; one fixed session
+    // exercises the real folds — the cache fold (two requests in turn 1, one that
+    // missed in turn 2) and the compaction fold (two automatic folds, one of each
+    // checkpoint spelling, plus a MANUAL /compact tail that must stay out of it).
     if (name === 'sessions') {
       return {
         get(id) {
@@ -129,6 +131,16 @@ const ctx = {
               { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 9000, cacheWriteTokens: 0 } } },
               { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 5000, cacheWriteTokens: 0 } } },
               { type: 'assistant/message', data: { turn: 2, usage: { inputTokens: 9000, outputTokens: 10, cacheReadTokens: 500, cacheWriteTokens: 0 } } },
+              // Automatic fold #1 — the current checkpoint spelling.
+              { type: 'compaction/summary', seq: 10, time: 1000, data: { compactionId: 'c1', shadowedSeqs: [1, 2, 3], shadowedTokenCount: 700 } },
+              { type: 'user/message', seq: 11, time: 1100, data: { source: { kind: 'compact-checkpoint', compactionId: 'c1' } } },
+              // Automatic fold #2 — the older `plugin: compact` spelling.
+              { type: 'compaction/summary', seq: 12, time: 2000, data: { compactionId: 'c2', shadowedSeqs: [4, 5], shadowedTokenCount: 300 } },
+              { type: 'user/message', seq: 13, time: 2100, data: { source: { kind: 'plugin', plugin: 'compact', compactionId: 'c2' } } },
+              // A MANUAL `/compact`: its checkpoint names the command, the command
+              // card owns it, and this fold must not count it again.
+              { type: 'compaction/summary', seq: 14, time: 3000, data: { compactionId: 'c3', shadowedSeqs: [6], shadowedTokenCount: 50 } },
+              { type: 'user/message', seq: 15, time: 3100, data: { source: { kind: 'compact-checkpoint', compactionId: 'c3', sourceCommandId: 'cmd-1' } } },
             ],
           }
         },
@@ -269,7 +281,34 @@ for (const [name, entry] of Object.entries(sorted)) {
   }
 }
 for (const name of Object.keys(base)) if (sorted[name] === undefined) { bad += 1; console.log(`REMOVED ${name}`) }
+
+// ---- value assertions for the fold whose whole point is a NUMBER --------
+// The fingerprint above keeps shapes only. This fix is about a value the client
+// cannot compute — a fold over the WHOLE session log (the transcript is
+// paginated, so the loaded window answers 0) — so the fixture above pins the
+// numbers here.
+const problems = []
+const check = (label, ok, detail) => { if (!ok) problems.push(`${label} — ${detail}`) }
+const answer = async (url) => {
+  const captured = await invoke(routes.get(String(url).split('?')[0]), { method: 'GET', url })
+  try { return JSON.parse(captured.body) } catch { return null }
+}
+
+const folds = await answer('/api/widgets-cache-turns?session=session-fixture')
+check('compaction count', folds?.compactions?.count === 2, `count=${String(folds?.compactions?.count)}`)
+check('compaction reclaimed', folds?.compactions?.reclaimed === 1000, `reclaimed=${String(folds?.compactions?.reclaimed)}`)
+check('compaction items', folds?.compactions?.items === 5, `items=${String(folds?.compactions?.items)}`)
+check('compaction rows newest first', folds?.compactions?.recent?.[0]?.at === 2100 && folds?.compactions?.recent?.[1]?.at === 1100,
+  `recent=${JSON.stringify(folds?.compactions?.recent)}`)
+check('manual /compact excluded', (folds?.compactions?.recent ?? []).every((row) => row.at !== 3100),
+  `recent=${JSON.stringify(folds?.compactions?.recent)}`)
+
+if (problems.length > 0) {
+  bad += problems.length
+  for (const problem of problems) console.log(`FAIL ${problem}`)
+}
 console.log(bad === 0
-  ? `[host-routes] PASS — ${Object.keys(sorted).length} route case(s) keep their status and shape`
+  ? `[host-routes] PASS — ${Object.keys(sorted).length} route case(s) keep their status and shape, and the whole-log fold answers its numbers`
   : `[host-routes] FAIL — ${bad} case(s) differ`)
+
 process.exit(bad === 0 ? 0 : 1)
