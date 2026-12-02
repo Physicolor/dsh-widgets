@@ -381,6 +381,42 @@ check('环形圆头：<100% 保留可见缺口，100% 才闭环', () => {
   return `99% → 缺口 ${daylight.toFixed(1)}px（环周长 ${c}px）`
 })
 
+/**
+ * One day, two cards. This is the owner's 「每个池子的数值也对不上」 (2026-12-02).
+ *
+ * 热度图 and 额度预测 both print "today's tokens", from two host folds. Both are
+ * authoritative and both lag usage-center's scan, but only the machine-wide map is
+ * topped up from the browser's live per-step counter — so during and just after a
+ * turn the same traffic produced two different numbers. The family map is now
+ * lowered to the machine figure when it ran ahead, never raised: the family may
+ * legitimately be a subset of the machine on a day another provider ran.
+ */
+check('热度图与额度预测的今日数值必须一致', () => {
+  const day = '2026-12-02'
+  // The family fold answered with MORE than the machine total: impossible (the
+  // plan's traffic is part of the machine's), so the machine figure wins.
+  const ahead = buildLiveStats(
+    snapshot({ stats: { heatmapRaw: { [day]: 1000 } }, commandCodeDaily: { [day]: 1500 } }),
+    PREFS,
+    'quota-manage@2x2',
+  )
+  eq(ahead.heatmapRaw[day], 1000, 'heatmap today')
+  eq(ahead.commandCodeDaily[day], 1000, 'the plan card must print the same today')
+
+  // A genuine subset (another provider ran that day) is left alone.
+  const subset = buildLiveStats(
+    snapshot({ stats: { heatmapRaw: { [day]: 1000 } }, commandCodeDaily: { [day]: 400 } }),
+    PREFS,
+    'quota-manage@2x2',
+  )
+  eq(subset.commandCodeDaily[day], 400, 'a smaller family figure is not inflated')
+
+  // An absent family map stays absent (the card prints `—`, not 0).
+  const absent = buildLiveStats(snapshot({ commandCodeDaily: null }), PREFS, 'quota-manage@2x2')
+  eq(absent.commandCodeDaily, null, 'no family map stays null')
+  return '今日对齐，子集不动，缺省仍为 —'
+})
+
 let failed = 0
 for (const c of checks) {
   if (!c.ok) failed += 1

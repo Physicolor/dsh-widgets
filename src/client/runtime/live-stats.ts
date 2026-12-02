@@ -20,7 +20,7 @@
  *      the instance's real settings rather than the defaults.
  */
 
-import { DEFAULT_TZ, buildHeatmapGrid, loadHeatmapStore } from '../lib/heatmap-accounting'
+import { DEFAULT_TZ, buildHeatmapGrid, dateKey, loadHeatmapStore } from '../lib/heatmap-accounting'
 import type { WidgetStats } from '../lib/contract/types'
 import { normalizeCompactions } from '../data/session-stats'
 import type { BridgeSnapshot } from './bridge'
@@ -67,13 +67,37 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
   // 上下文压缩 counter has to read 2 for a session that folded twice whether or
   // not 加载更多 was pressed — so the host's fold wins whenever it is present.
   const hostCompactions = normalizeCompactions(snap.cacheTurns?.compactions)
+  // The plan family's day map, with TODAY aligned to the machine-wide one.
+  //
+  // Two cards print "today's tokens" from two host folds: the heatmap reads the
+  // machine-wide map, 「额度预测」/「套餐总览」read the Command Code family's. Both lag
+  // usage-center's scan by the same amount, but only the machine-wide map is topped
+  // up from the browser's live per-step counter (`mergeToday` in the collector), so
+  // during and right after a turn the two printed DIFFERENT numbers for the SAME
+  // traffic — the owner's 「每个池子的数值也对不上」 (2026-12-02).
+  //
+  // The family figure may only be lowered to the machine's total, never raised
+  // past it: the pool is the plan's own traffic, so the family can legitimately be
+  // a subset of the machine (another provider ran that day) and the local counter
+  // — which is machine-wide — must not inflate it. `Math.min` of the two therefore
+  // makes them agree exactly when the family IS the machine, and leaves a genuine
+  // subset untouched.
+  const heatTodayKey = dateKey(new Date(), (prefs.cardConfigs?.heatmap?.timeZone as string) || DEFAULT_TZ)
+  const machineToday = base.heatmapRaw?.[heatTodayKey]
+  const hostFamilyToday = snap.commandCodeDaily?.[heatTodayKey]
+  const commandCodeDaily =
+    snap.commandCodeDaily === null || snap.commandCodeDaily === undefined
+      ? snap.commandCodeDaily
+      : typeof machineToday === 'number' && typeof hostFamilyToday === 'number' && hostFamilyToday > machineToday
+        ? { ...snap.commandCodeDaily, [heatTodayKey]: machineToday }
+        : snap.commandCodeDaily
   return {
     ...base,
     usageData: snap.usageData,
     usageMulti: snap.usageMulti,
     commandCode: snap.commandCode,
     commandCodeError: snap.commandCodeError,
-    commandCodeDaily: snap.commandCodeDaily,
+    commandCodeDaily,
     sysinfo: snap.sysinfo,
     host: snap.host,
     hostError: snap.hostError,

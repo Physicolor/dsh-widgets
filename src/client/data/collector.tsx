@@ -286,7 +286,12 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
         }
         /** The day map the cards render: authoritative, with TODAY topped up by
          *  the live per-step counter (see `mergeToday`) so a finished turn shows
-         *  up at once instead of waiting for usage-center's next scan. */
+         *  up at once instead of waiting for usage-center's next scan.
+         *
+         * The plan-scoped map (`commandCodeDaily`, written straight into the bridge
+         * by the cc data source) gets the same treatment in `runtime/live-stats.ts`,
+         * where both maps are assembled into one `WidgetStats` — see
+         * `mergeToday`'s caller there for why the two cards must not disagree. */
         const heatmapDays = mergeToday(authoritative, heatmapRef.current, dateKey(new Date(), heatTz))
         // Live in-flight elapsed, added to the settled whole-log figures.
         let llmMs = folded.llmMs
