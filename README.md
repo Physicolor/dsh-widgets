@@ -342,10 +342,11 @@ node scripts/validate-widget-unit.mjs [dir]   # widget-unit contract validator (
 
 Every release, entry by entry — including the measurement behind each change — lives in **[`CHANGELOG.md`](CHANGELOG.md)** ([中文](CHANGELOG.zh-CN.md)); each version is also published as a [GitHub Release](https://github.com/Physicolor/dsh-widgets/releases) anchored to the commit that shipped it. Raw evidence (CDP probes, screenshots, JSON receipts, per-incident fix records) lives under [`docs/`](docs/). This README keeps only the current release at a glance.
 
-### What's new — v1.9.2
+### What's new — v1.9.3
 
-**组件市场 renders inside DS Bot's settings page.** DS Bot mounts DSH's `settings.section` slots in an auto-height wrapper (`.bt-dsh-section`), so our `height: 100%` page root has no definite height — and the market's two layers are `position: absolute; inset: 0` by design (the shared-axis push stacks them), which left `.dsx-mkt` with no content height of its own: it collapsed to **0px**, tab bar visible and everything below clipped. It now carries a 360px floor (measured 2026-11-13: 0px → 360px in that host, 585px unchanged in the official settings dialog). Also in this release:
+**Two cards read the session's whole log.** The 上下文压缩 counter used to fold only the page the client had loaded (`PAGE_MESSAGES = 50`), so `session-d5d370f4` — folded twice in its log, read as 2 by dsh-context — printed 0, both checkpoints sitting behind the loaded tail page. The host now folds the session store's full log (`compactions` on `/api/widgets-cache-turns`, the same answer the cache-trend card reads, requested by either card alone). The 额度预测 card's 今日用量 is fixed in the same release: since 2026-11-18 every Command Code request is logged under the pool (`provider: 'magpie'`, model `commandcode/…`), so its old `provider=commandcode` scope matched nothing and the number froze; the new `family=commandcode` scope sums the direct routes and the pool routes as one plan (measured the same day: 217.1M tokens, where the exact-provider scope had no row at all). Also in this release:
 
+- **The market box has a 360px floor** (v1.9.2): no more 0px collapse in DS Bot's content-sized settings page;
 - **The rail is anchored to the window again** (v1.9.1): the drawer is portaled to a body-level host, so the rail and the 置顶摘要 card stay in the right column (`scripts/verify-rail-anchor.cjs`, 10/10);
 - **The heatmap preview reads like a real week** (v1.9.1) — demo data is a hash-jittered week instead of a checkerboard.
 

@@ -13,6 +13,41 @@ Where each kind of detail lives:
 
 Every entry is written in the language of the file it lives in: English here, Chinese in `CHANGELOG.zh-CN.md`. A term that names a piece of the UI is quoted the way the UI itself says it in that language.
 
+## v1.9.3 — two cards read the whole log, one plan's tokens find their pool
+
+> `session-d5d370f4` folded its history twice (seq 2547 and 5017). dsh-context, which folds the log in the host, read **2**; the 上下文压缩 card printed **0**. The client transcript is paginated — `PAGE_MESSAGES = 50`, and that session's loaded tail page starts at seq 6745 — so the fold over `useChat().legacy.nodes` saw neither checkpoint. In the same session the 额度预测 card's 今日用量 sat frozen: since 2026-11-18 every Command Code request is logged as `provider: 'magpie'` with model `commandcode/…`, so its `provider=commandcode` scope matched nothing. Measured on 2026-11-23 against this machine's index: the exact-provider map's newest row is 2026-11-12 (no row for the day at all) while the same day's Command Code FAMILY holds 217.1M tokens.
+
+### Fixed — 上下文压缩 counts every fold, not just the loaded page
+
+- `host/session-cache.ts` now folds landed automatic compactions over the session store's **full** log and ships them beside the per-turn cache rows (`compactions`). The definition is the client's own: one landed checkpoint per automatic compaction (`compact-checkpoint`, or the older `{ kind: 'plugin', plugin: 'compact' }` spelling), `reclaimed`/`items` taken from the correlated `compaction/summary`, and a manual `/compact` excluded — its checkpoint names the command and the command card already reports it.
+- `families/session/adapter.ts` declares both readers (`consumerWidgets: ['cache-trend', 'context']`), so a rail that carries only the compaction card still asks for the fold. The pull cadence is unchanged (mount + settle + the 15 s backstop).
+- `runtime/live-stats.ts` prefers the host fold; the loaded-window fold stays as the fallback for an older host (`available: false`) or a session this process does not hold. `normalizeCompactions` guards the wire value, because a card must never print a row that cannot say when it happened.
+- Verified offline against the real session log: 2 folds, **547,483** tokens reclaimed, **1,194** items — where the page the client had loaded folds 0.
+- G8 now pins those numbers on a fixture that carries both checkpoint spellings plus a manual compact, and G11 pins that either card alone starts the source.
+
+### Fixed — 额度预测's 今日用量 follows the plan, pool included
+
+- `/api/widgets-usage-daily` gained `?family=commandcode`: it discovers the plan's (provider, model) pairs from usage-center's filter vocabulary — direct `commandcode*` routes plus pool routes whose model ids start `commandcode/` — and sums their per-day maps. `?provider=<route>` is unchanged, and the machine-wide map (the heatmap cards) is untouched.
+- `families/cc/adapter.ts` asks for the family and still sends `provider=commandcode` beside it, so a host that predates `family` keeps its previous (pool-blind but correctly scoped) answer instead of falling back to the machine-wide map.
+- Measured offline against this machine's index: the family scope returns the day's 217,084,593 Command Code tokens across 7 pairs with 0 non-family tokens included, while the exact-provider scope has no row for the day. G8 asserts the summed value and the exclusion on fixtures whose foreign plan carries 9,999 tokens on the same day.
+
+### Fixed — every scope answered `available: false` after `?family=` landed (heatmap and 今日用量 blank together)
+
+> On this machine, 2026-12-02: `/api/widgets-usage-daily` (no parameters), `?provider=commandcode` and `?family=commandcode` **all** answered `{"available":false,"reason":"Cannot read properties of undefined (reading 'memo')"}`. Both heatmap cards therefore fell back to the browser's own counter (no history in the window), and 额度预测's 今日用量 froze on its last good value. The index was healthy at that moment: `getFilters` reported 7 Command Code pairs and `getActivity` reported 26.3M tokens for the day.
+
+- Root cause: the method had been **detached from its receiver**. `readAuthoritativeDaily` read `const readActivity = service.getActivity`, and every dsh-usage-center `@Remote` method memoizes through `this.memo(...)`. A bare reference drops `this`, so each call threw `reading 'memo'` and the surrounding `try/catch` turned it into `available: false` — which reads exactly like "usage-center is not installed". The version before this rewrite called `service.getActivity(...)` inline, so only the rewrite introduced it.
+- The fix is one `.bind(service)`, with the reason written in place (both the family and the exact scope call that reference).
+- G8's fake `usageCenter` was an object literal whose methods read no `this`, so **the gate stayed green through the real outage**. It is now `class FakeUsageCenter`: the memo cache lives on the instance and every method reads through `this.memo`, so an unbound call fails here instead of only on the owner's machine.
+- Re-verified against the **deployed** `lib/index.js` with real data: machine-wide 26,279,266 / family 26,279,266 (all of today's traffic went through the pool) / exact `provider=commandcode` 0; `refresh=1` also answers. Before the fix all three said `available:false`.
+
+### Fixed — the heatmap and 额度预测 printed two different numbers for the same "today"
+
+> Owner, 2026-12-02: 「额度预测这里的今日用量的数值和热力图里面的数值，每个池子的数值也对不上」. Both cards print the SAME traffic, and they printed two figures.
+
+- The two cards read two host folds: the heatmap reads the machine-wide day map, 额度预测 / 套餐总览 read the Command Code family's. Both lag usage-center's scan by the same amount, but only the machine-wide map is topped up from the browser's live per-step counter (`mergeToday` in the collector) — so while a turn was running, and right after it, the same "today" appeared as two numbers.
+- The alignment lives in `runtime/live-stats.ts`, where both cards' numbers are assembled: the family's today is **lowered** to the machine figure when it ran ahead. Never raised — the family may legitimately be a subset of the machine (another provider ran that day), and the browser counter is machine-wide, so it must not inflate a subset.
+- `verify-preview-merge.mjs` pins three contracts: a family figure ahead of the machine is aligned, a smaller one is untouched, and an absent one stays `null` (the card prints `—`, never `0`).
+
 ## v1.9.2 — 组件市场 stops collapsing in a content-sized host
 
 > DS Bot 0.3.5 mounts DSH's `settings.section` slots in its own settings page: its wrapper is `.bt-dsh-section`, an **auto-height** block, so our `height: 100%` page root has no definite height to resolve against. Every layer of 组件市场 is `position: absolute; inset: 0` (the shared-axis push needs both layers stacked), which means `.dsx-mkt` has **no content height of its own** — it lived only on the flex parent's stretch. Measured 2026-11-13 at 1600x1000, one variable: `.dsx-mkt` **0px** in a content-height host (tab bar visible, search field and every card clipped by `overflow: hidden` — the owner's "组件市场不显示内容"), 585px in the official settings dialog, 360px after the floor below.

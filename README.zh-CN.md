@@ -327,10 +327,11 @@ node scripts/validate-widget-unit.mjs [dir]   # 部件单元契约校验器（Wo
 
 每个版本的逐条记录——连同每条改动背后的实测数据——都在 **[`CHANGELOG.md`](CHANGELOG.md)**（[中文](CHANGELOG.zh-CN.md)）；每个版本同时以 [GitHub Release](https://github.com/Physicolor/dsh-widgets/releases) 发布，锚定到实际发布它的那个 commit。原始证据（CDP 探针、截图、JSON 回执、逐事件的修复记录）在 [`docs/`](docs/) 下。本 README 只保留当前版本的速览。
 
-### 本次更新 — v1.9.2
+### 本次更新 — v1.9.3
 
-**组件市场在 DS Bot 的设置页里能正常显示了。** DS Bot 把 DSH 的 `settings.section` 挂进一个高度 auto 的外壳（`.bt-dsh-section`），于是我们 `height: 100%` 的页面根节点拿不到确定高度；而市场的两层本来就是 `position: absolute; inset: 0`（左右推拉需要堆叠两层），`.dsx-mkt` 自身没有内容高度，直接塌成 **0px**：tab 栏可见，下面全被裁掉。现在给它 360px 下限（2026-11-13 实测：该宿主里 0px → 360px，官方设置弹窗里 585px 不变）。同一版还包括：
+**两张卡片改读整段会话日志。** 「上下文压缩」的 压缩次数 过去只折算客户端已加载的那一页（`PAGE_MESSAGES = 50`），于是 `session-d5d370f4` 明明压缩过两次、dsh-context 读到的也是 2，卡片却印 0——两个检查点都在已加载尾页之前。现在宿主在会话存储的全量日志上折算（`/api/widgets-cache-turns` 的 `compactions`），与缓存趋势卡共用同一次应答，只装压缩卡也会拉取。同时修好「额度预测」的 今日用量：2026-11-18 起 Command Code 的流量都记在号池 provider 下（`magpie` + 模型 `commandcode/…`），原来的 `provider=commandcode` 作用域一无所获，数字就冻住了；新的 `family=commandcode` 口径把直连路由与号池路由合成一个套餐来算（当天实测 217.1M tokens，精确 provider 口径当天无行）。同一版还包括：
 
+- **组件市场在内容高度宿主里给了 360px 下限**（v1.9.2）：DS Bot 的设置页里不再塌成 0px；
 - **组件栏重新锚回窗口**（v1.9.1）：抽屉 portal 到 `<body>` 上的宿主，组件栏与置顶摘要回到右栏（`scripts/verify-rail-anchor.cjs`，10/10）；
 - **热力图预览改成真实的一周**（v1.9.1）：演示数据由取模算术改为哈希抖动的真实一周。
 

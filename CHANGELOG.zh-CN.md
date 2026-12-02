@@ -11,6 +11,76 @@
 | GitHub Releases | 同一条目作为 release notes，锚定到发布它的那次提交（tag） | 仓库 → Releases |
 | `docs/` | 原始证据：CDP 探针脚本、截图、JSON 凭证、逐次事故的修复记录 | [`docs/`](docs/) |
 
+## v1.9.3 — 两张卡改读整段日志，一个套餐的 token 找回自己的池
+
+> `session-d5d370f4` 一共压缩过两次（seq 2547 与 5017）。在宿主侧折算日志的 dsh-context 读到
+> **2**，而「上下文压缩」卡片印出 **0**：客户端对话是分页的（`PAGE_MESSAGES = 50`，那个会话已加载
+> 的尾页从 seq 6745 起），所以对 `useChat().legacy.nodes` 的折算两个检查点一个都看不到。同一会话里
+> 「额度预测」的 今日用量 也冻住了：2026-11-18 起每一次 Command Code 请求都记成 `provider: 'magpie'`、
+> 模型 `commandcode/…`，它原来的 `provider=commandcode` 作用域什么都没匹配到。2026-11-23 在本机
+> 索引上实测：精确 provider 作用域最新一行停在 2026-11-12（当天根本没有行），而同一天的 Command Code
+> **家族**合计 217.1M tokens。
+
+### 修复——上下文压缩统计每一次折叠，而不只是已加载的那一页
+
+- `host/session-cache.ts` 改为在会话存储的**全量**日志上折算已落地的自动压缩，并与每轮缓存行一起下发
+  （`compactions`）。定义沿用客户端自己的那一套：每次自动压缩算一个已落地检查点（`compact-checkpoint`，
+  或更早的 `{ kind: 'plugin', plugin: 'compact' }` 写法），`reclaimed`/`items` 取自对应的
+  `compaction/summary`，手动 `/compact` 排除在外——它的检查点带着命令身份，命令卡片已经报过它。
+- `families/session/adapter.ts` 同时声明两个读者（`consumerWidgets: ['cache-trend', 'context']`），
+  只放压缩卡片的组件栏同样会拉这份折算。拉取节奏不变（挂载 + 回合结束 + 15 秒兜底）。
+- `runtime/live-stats.ts` 优先用宿主折算；旧宿主（`available: false`）或本进程未持有的会话仍回落到
+  已加载窗口的折算。`normalizeCompactions` 守住线缆值：卡片绝不能印出一行说不清发生时间的记录。
+- 对真实会话日志离线验证：2 次折叠、回收 **547,483** tokens、折叠 **1,194** 项——而客户端当时已加载
+  的那一页折算结果是 0。
+- G8 现在用同时包含两种检查点写法与一次手动压缩的夹具钉住这些数字，G11 钉住「任一卡片单独安装即可
+  启动该数据源」。
+
+### 修复——额度预测的 今日用量 跟着套餐走，包含号池
+
+- `/api/widgets-usage-daily` 新增 `?family=commandcode`：从 usage-center 的筛选词表里找出该套餐的
+  (provider, model) 组合——直连的 `commandcode*` 路由，以及模型 id 以 `commandcode/` 开头的号池路由
+  ——再把它们各自的按日表相加。`?provider=<route>` 行为不变，整机口径（用量日历读的那份）也不受影响。
+- `families/cc/adapter.ts` 改请求家族口径，同时仍带上 `provider=commandcode`：不认识 `family` 的旧宿主
+  保持原有行为（看不见号池，但作用域仍然正确），不会掉到整机口径上去。
+- 对本机索引离线实测：家族口径给出当天 217,084,593 个 Command Code tokens（7 个组合，混入的其他套餐
+  token 为 0），而精确 provider 作用域当天没有行。G8 用「外部套餐同一天另有 9,999 tokens」的夹具断言
+  了合计值与排除项。
+
+### 修复——`?family=` 上线后每个口径都答 `available: false`（热力图与 今日用量 一起变空）
+
+> 2026-12-02 实机：`/api/widgets-usage-daily`（不带参数）、`?provider=commandcode`、
+> `?family=commandcode` 三种请求**全部**返回 `{"available":false,"reason":"Cannot read properties
+> of undefined (reading 'memo')"}`。热力图两张卡片因此退回浏览器本地计数（窗口里没有历史），
+> 额度预测的 今日用量 停在最后一次好值上。索引本身是健康的：同一时刻 `getFilters` 报 7 个
+> Command Code 组合，`getActivity` 当天 26.3M tokens。
+
+- 根因是把方法**从接收者上摘了下来**：`readAuthoritativeDaily` 里写成
+  `const readActivity = service.getActivity`，而 dsh-usage-center 的 `@Remote` 方法全都用
+  `this.memo(...)` 读写自己的缓存。裸引用丢了 `this`，于是每一次调用都抛 `reading 'memo'`，
+  被同一个 `try/catch` 兜成 `available: false`——看起来像「用量中心没装」。改前那一版是内联的
+  `service.getActivity(...)`，所以只有这次改写引入了回归。
+- 修法是 `.bind(service)` 一行，并在原位写明原因（同一个函数里两个作用域都用这个引用）。
+- G8 的 fake `usageCenter` 原来是对象字面量、方法不读 `this`，所以**闸门在真实故障期间一直是绿的**。
+  现已改成 `class FakeUsageCenter`，缓存放在实例上、每个方法都经 `this.memo` 读——不绑定就会在
+  闸门里直接炸，而不是只在车主机器上炸。
+- 对**已部署的** `lib/index.js` 用真实数据复验：整机 26,279,266 / 家族 26,279,266（当天全部流量都走
+  号池）/ 精确 `provider=commandcode` 为 0；`refresh=1` 同样可用。修前这三种请求全是 `available:false`。
+
+### 修复——热度图与额度预测的「今日」印出两个数
+
+> 车仔面 2026-12-02：「额度预测这里的今日用量的数值和热力图里面的数值，每个池子的数值也对不上」。
+> 两张卡印的是**同一批流量**，却是两个数。
+
+- 两张卡读两份宿主折算：热度图读整机口径，额度预测/套餐总览读 Command Code 家族口径。两份都以用量中心
+  的扫描为准，因此**都会滞后同样多**；但只有整机口径在采集器里被浏览器本地逐步计数补上当天增量
+  （`mergeToday`），家族口径没有。于是每次任务正在跑、刚跑完的那段时间，同一个「今日」出现两个数。
+- 修法放在 `runtime/live-stats.ts`——两张卡的数字都从这里组装：家族口径的今天若**高于**整机口径，
+  就压到整机口径。只压不抬：家族本来就可能只是整机的一个子集（那天还有别的 provider 在跑），
+  浏览器那份计数是整机口径的，不能拿它去抬高一个子集。
+- `verify-preview-merge.mjs` 新增用例钉住三条契约：家族超前则对齐整机、家族偏小则不动、家族缺失仍为
+  `null`（卡片印 `—` 而不是 `0`）。
+
 ## v1.9.2 — 组件市场在「内容高度」宿主里不再塌成空白
 
 > DS Bot 0.3.5 把 DSH 的 `settings.section` 挂进它自己的设置页：外壳是 `.bt-dsh-section`，一个
