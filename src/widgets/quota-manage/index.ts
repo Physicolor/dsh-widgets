@@ -29,17 +29,18 @@
  * The plan numbers come from the Command Code account payload through
  * `cc-view`'s monthly window (the same official-matching percent the
  * cc-window-monthly card prints) and the shared daily token log SCOPE-LIMITED to
- * the Command Code route; the math lives in `client/lib/quota-math` (pure,
- * probe-able).
+ * the Command Code ROUTE FAMILY (direct `commandcode*` routes plus pool routes
+ * whose model ids start `commandcode/`); the math lives in
+ * `client/lib/quota-math` (pure, probe-able).
  *
- * Scope: every token figure here is the machine's log folded to the
- * `commandcode` route alone (`stats.commandCodeDaily`, served by
- * `/api/widgets-usage-daily?provider=commandcode`). The card's credits and
- * billing period describe that ONE plan, so reading the machine-wide log charged
- * it for every other provider the harness talked to that day (measured
- * 2026-09-20: 今日用量 758M where the plan itself served 474M — the rest was a
- * parallel OpenCode Go pool). When that scoped map is unavailable the token
- * figures print `—`, never a number measured on the wrong traffic.
+ * Scope: every token figure here is the machine's log folded to the Command Code
+ * family alone (`stats.commandCodeDaily`, served by
+ * `/api/widgets-usage-daily?family=commandcode`). The card's credits and billing
+ * period describe that ONE plan, so reading the machine-wide log charged it for
+ * every other provider the harness talked to that day (measured 2026-09-20:
+ * 今日用量 758M where the plan itself served 474M — the rest was a parallel
+ * OpenCode Go pool). When that scoped map is unavailable the token figures print
+ * `—`, never a number measured on the wrong traffic.
  */
 
 import { defineWidget } from '../../client/lib/contract/helpers'
@@ -99,7 +100,7 @@ function periodEndOf(cc: { subscription?: { data?: { currentPeriodEnd?: string }
  * period the log cannot price is skipped rather than counted with a numerator it
  * never saw (`logCoversSince`).
  *
- * `daily` is the Command Code-SCOPED log (see the card's scope note): a
+ * `daily` is the Command Code FAMILY-scoped log (see the card's scope note): a
  * machine-wide one makes the rate — and with it every budget on the card — wrong
  * by whatever another provider spent in the same window.
  */
@@ -127,8 +128,8 @@ function quotaRender(stats: WidgetStats, meta?: WidgetRenderMeta): ReturnType<No
   const cc = view.data
   const now = new Date()
   const month = monthlyWindow(cc ?? null)
-  // The token side is measured on the Command Code route ALONE. An empty map is
-  // treated as absent: it cannot price anything, and falling back to the
+  // The token side is measured on the Command Code route FAMILY alone. An empty
+  // map is treated as absent: it cannot price anything, and falling back to the
   // machine-wide log is exactly the bug this scoping fixes.
   const daily = stats.commandCodeDaily !== undefined && stats.commandCodeDaily !== null && Object.keys(stats.commandCodeDaily).length > 0
     ? stats.commandCodeDaily

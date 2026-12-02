@@ -167,6 +167,19 @@
    "source": "s"
   }
  },
+ "/api/widgets-usage-daily?family=commandcode": {
+  "status": 200,
+  "shape": {
+   "available": true,
+   "daily": {
+    "2026-01-02": 0
+   },
+   "days": 0,
+   "family": "s",
+   "routes": 0,
+   "source": "s"
+  }
+ },
  "/api/github (empty request)": {
   "status": 200,
   "shape": {

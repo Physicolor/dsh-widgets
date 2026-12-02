@@ -107,6 +107,67 @@ globalThis.fetch = async (url) => {
 }
 
 // ---- Mock the host services the plugin injects ----
+/**
+ * A usage-center STAND-IN that keeps its memo cache on `this`, like the real
+ * service does.
+ *
+ * WHY A CLASS AND NOT AN OBJECT LITERAL (regression, 2026-12-02): the previous
+ * fixture's methods closed over nothing, so extracting `const read = svc.getActivity`
+ * still worked here while it threw in production (`Cannot read properties of
+ * undefined (reading 'memo')`, dsh-usage-center's `@Remote` methods memo through
+ * `this`). The gate stayed green over a route that answered `available: false` for
+ * every scope. This class reproduces the receiver dependency, so an unbound call
+ * fails HERE instead of only on the owner's machine.
+ */
+class FakeUsageCenter {
+  /** The memo cache the real service reads through `this`. */
+  cache = new Map()
+
+  /** Real service semantics: memoized per key, read through the receiver. */
+  memo(key, build) {
+    const hit = this.cache.get(key)
+    if (hit !== undefined) return hit
+    const value = build()
+    this.cache.set(key, value)
+    return value
+  }
+
+  /** The provider/model vocabulary behind the route-family scope. */
+  getFilters() {
+    return this.memo('filters', () => ({
+      models: [
+        { value: 'commandcode/deepseek/deepseek-v4.1-flash', provider: 'magpie', requests: 2, totalTokens: 500 },
+        { value: 'deepseek/deepseek-v4.1-flash', provider: 'commandcode', requests: 1, totalTokens: 700 },
+        { value: 'deepseek-v4-flash', provider: 'opencode-go', requests: 1, totalTokens: 9999 },
+      ],
+    }))
+  }
+
+  /**
+   * Exact provider+model matching, like usage-center's `only` mode. The values are
+   * chosen so a wrong scope shows up in the totals: the family is 500+700, the
+   * foreign plan is 9999 on the same day.
+   */
+  getActivity(provider, model) {
+    return this.memo(`activity:${provider ?? '*'}:${model ?? '*'}`, () => {
+      if (provider === 'magpie' && model === 'commandcode/deepseek/deepseek-v4.1-flash') {
+        return { activity: [{ date: '2026-01-02', totalTokens: 500 }] }
+      }
+      if (provider === 'commandcode' && model === 'deepseek/deepseek-v4.1-flash') {
+        return { activity: [{ date: '2026-01-02', totalTokens: 700 }] }
+      }
+      if (provider === 'opencode-go' && model === 'deepseek-v4-flash') {
+        return { activity: [{ date: '2026-01-02', totalTokens: 9999 }] }
+      }
+      return { activity: provider === undefined
+        ? [{ date: '2026-01-01', totalTokens: 1000 }, { date: '2026-01-02', totalTokens: 2000 }]
+        : [{ date: '2026-01-02', totalTokens: 500 }] }
+    })
+  }
+
+  refresh = async () => ({ ok: true })
+}
+
 const routes = new Map()
 const disposers = []
 const ctx = {
@@ -147,14 +208,7 @@ const ctx = {
       }
     }
     if (name !== 'usageCenter') return undefined
-    return {
-      getActivity(provider) {
-        return { activity: provider === undefined
-          ? [{ date: '2026-01-01', totalTokens: 1000 }, { date: '2026-01-02', totalTokens: 2000 }]
-          : [{ date: '2026-01-02', totalTokens: 500 }] }
-      },
-      refresh: async () => ({ ok: true }),
-    }
+    return new FakeUsageCenter()
   },
   effect(fn) { disposers.push(fn()) },
 }
@@ -184,6 +238,9 @@ const CASES = [
   ['/api/widgets-usage-daily', { method: 'GET', url: '/api/widgets-usage-daily' }],
   ['/api/widgets-usage-daily?provider=commandcode', { method: 'GET', url: '/api/widgets-usage-daily?provider=commandcode' }],
   ['/api/widgets-usage-daily?refresh=1', { method: 'GET', url: '/api/widgets-usage-daily?provider=commandcode&refresh=1' }],
+  // The plan's ROUTE FAMILY (direct `commandcode*` routes + pool models spelled
+  // `commandcode/…`): the scope the 额度预测 card reads for 今日用量.
+  ['/api/widgets-usage-daily?family=commandcode', { method: 'GET', url: '/api/widgets-usage-daily?family=commandcode' }],
   ['/api/github (empty request)', { method: 'GET', url: '/api/github' }],
   ['/api/github?user=acme&repos=acme/widgets', { method: 'GET', url: '/api/github?user=acme&repos=acme/widgets' }],
   ['/api/github?user=acme&notif=1', { method: 'GET', url: '/api/github?user=acme&notif=1' }],
@@ -282,11 +339,12 @@ for (const [name, entry] of Object.entries(sorted)) {
 }
 for (const name of Object.keys(base)) if (sorted[name] === undefined) { bad += 1; console.log(`REMOVED ${name}`) }
 
-// ---- value assertions for the fold whose whole point is a NUMBER --------
-// The fingerprint above keeps shapes only. This fix is about a value the client
-// cannot compute — a fold over the WHOLE session log (the transcript is
-// paginated, so the loaded window answers 0) — so the fixture above pins the
-// numbers here.
+// ---- value assertions for the two folds whose whole point is a NUMBER --------
+// The fingerprint above keeps shapes only. These two fixes are about values the
+// client cannot compute — a fold over the WHOLE session log (the transcript is
+// paginated, so the loaded window answers 0) and a total over the plan's ROUTE
+// FAMILY (one plan can be billed through several provider routes) — so the
+// fixtures above pin both numbers here.
 const problems = []
 const check = (label, ok, detail) => { if (!ok) problems.push(`${label} — ${detail}`) }
 const answer = async (url) => {
@@ -303,12 +361,17 @@ check('compaction rows newest first', folds?.compactions?.recent?.[0]?.at === 21
 check('manual /compact excluded', (folds?.compactions?.recent ?? []).every((row) => row.at !== 3100),
   `recent=${JSON.stringify(folds?.compactions?.recent)}`)
 
+const family = await answer('/api/widgets-usage-daily?family=commandcode')
+check('family scope available', family?.available === true, JSON.stringify(family))
+check('family scope sums its routes', family?.daily?.['2026-01-02'] === 1200, `daily=${JSON.stringify(family?.daily)}`)
+check('family scope excludes other plans', family?.daily?.['2026-01-02'] !== 9999 && family?.routes === 2, `routes=${String(family?.routes)}`)
+
 if (problems.length > 0) {
   bad += problems.length
   for (const problem of problems) console.log(`FAIL ${problem}`)
 }
 console.log(bad === 0
-  ? `[host-routes] PASS — ${Object.keys(sorted).length} route case(s) keep their status and shape, and the whole-log fold answers its numbers`
+  ? `[host-routes] PASS — ${Object.keys(sorted).length} route case(s) keep their status and shape, and both whole-log folds answer their numbers`
   : `[host-routes] FAIL — ${bad} case(s) differ`)
 
 process.exit(bad === 0 ? 0 : 1)

@@ -82,10 +82,20 @@ export const ccSource = defineSource({
 })
 
 /**
- * The `commandcode`-SCOPED day map — 「额度管理」's token side. Its credits and
+ * The Command Code-SCOPED day map — 「额度管理」's token side. Its credits and
  * billing period describe that ONE plan, so a machine-wide figure would charge it
  * for every other provider the harness used that day (see the usage family's
  * machine-wide map).
+ *
+ * The scope is the plan's ROUTE FAMILY (`family=commandcode`), not one provider
+ * name: since 2026-11-18 every Command Code request is recorded against the
+ * multikey pool (`provider: 'magpie'`, model `commandcode/…`), so the old
+ * `provider=commandcode` filter matched nothing, `available` stayed false, and
+ * 今日用量 sat frozen on its last good copy while the machine kept spending
+ * (owner report, 2026-11-23). `provider=commandcode` is still sent BESIDE the new
+ * parameter so an older host that does not know `family` keeps its previous
+ * (correct, if pool-blind) behaviour instead of falling back to the machine-wide
+ * map.
  *
  * Deliberately NOT on a timer: the scoped filter is a memo key nothing else asks
  * for, so a cold call re-folds the session logs — 10.6 s and 21.2 s observed
@@ -102,7 +112,7 @@ export const ccDailySource = defineSource({
     settle: true,
   },
   pulls: (tick: SourceTick) => [{
-    url: `/api/widgets-usage-daily?provider=commandcode${tick.reason === 'poll' ? '' : '&refresh=1'}`,
+    url: `/api/widgets-usage-daily?family=commandcode&provider=commandcode${tick.reason === 'poll' ? '' : '&refresh=1'}`,
     apply(answer): SourceEffect | null {
       const payload = answer.ok && answer.payload !== null && typeof answer.payload === 'object'
         ? answer.payload as DailyPayload
