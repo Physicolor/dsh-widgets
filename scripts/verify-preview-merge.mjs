@@ -364,18 +364,28 @@ check('上下文压缩卡：右上角按钮 + 三行信息（未压缩时显示 
 
 // 2c) The ring's round caps: below 100% the arc must leave DAYLIGHT between its two
 //     caps — a 99% ring whose caps meet reads as a closed circle, which is a lie the
-//     number beside it has to correct — and only 100% closes the ring.
+//     number beside it has to correct — and only 100% closes the ring. ABOVE 100% is
+//     not a closed ring but an OVERSHOOT lap: `cappedArcInk` returns more than one
+//     circumference so the dial that opts into overshoot can paint the over-budget
+//     lap (see that function's own note; the assertion here used to claim a clamp
+//     the implementation never had).
 check('环形圆头：<100% 保留可见缺口，100% 才闭环', () => {
   const { cappedArcInk } = require(join(OUT, 'src', 'client', 'lib', 'arc.js'))
   const c = 145 // ≈ the head ring's circumference at the 150px side
   const stroke = 5
   const gap = 2
   eq(cappedArcInk(1, c, stroke, gap), c, '100% closes the ring')
-  eq(cappedArcInk(1.2, c, stroke, gap), c, 'above 100% stays closed')
+  eq(cappedArcInk(1.2, c, stroke, gap), c * 1.2, 'above 100% asks for an overshoot lap')
   eq(cappedArcInk(0, c, stroke, gap), 0, '0% paints nothing')
   const ink = cappedArcInk(0.99, c, stroke, gap)
   const daylight = c - ink - stroke
-  if (!(daylight >= gap - 0.001)) throw new Error(`daylight ${daylight.toFixed(2)}px < ${gap}px`)
+  // The law `arc.js` documents: the bare track left over is exactly (1 − ratio) × c,
+  // and `capGap` is only a FLOOR for the last fraction of a percent — it can never
+  // widen a proportional gap. The claim this assertion used to make (a fixed 2px gap
+  // at 99%) asked for 5% of this ring to stay open, i.e. it would read as 95%, which
+  // is the very report the arc was changed to fix (2026-09-29).
+  if (Math.abs(daylight - (1 - 0.99) * c) > 1e-9) throw new Error(`daylight ${daylight.toFixed(2)}px ≠ the proportional ${((1 - 0.99) * c).toFixed(2)}px`)
+  if (!(daylight > 0)) throw new Error('the two caps must not meet below 100%')
   const half = cappedArcInk(0.5, c, stroke, gap)
   if (!(half < ink && ink < c)) throw new Error('the arc must grow with the ratio')
   return `99% → 缺口 ${daylight.toFixed(1)}px（环周长 ${c}px）`
@@ -392,7 +402,11 @@ check('环形圆头：<100% 保留可见缺口，100% 才闭环', () => {
  * legitimately be a subset of the machine on a day another provider ran.
  */
 check('热度图与额度预测的今日数值必须一致', () => {
-  const day = '2026-12-02'
+  // The DAY must be the host's own key, not a literal: the alignment reads
+  // `dateKey(new Date(), tz)`, so a hard-coded date makes this case pass only on
+  // the day it was written (it did: 2026-12-02, then failed on the 3rd).
+  const { dateKey, DEFAULT_TZ } = require(join(OUT, 'src', 'client', 'lib', 'heatmap-accounting.js'))
+  const day = dateKey(new Date(), PREFS.cardConfigs?.heatmap?.timeZone || DEFAULT_TZ)
   // The family fold answered with MORE than the machine total: impossible (the
   // plan's traffic is part of the machine's), so the machine figure wins.
   const ahead = buildLiveStats(
