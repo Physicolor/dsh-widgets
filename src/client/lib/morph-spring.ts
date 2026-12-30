@@ -21,7 +21,8 @@ export interface SpringSpec {
 }
 
 /**
- * The spring the wave engages/disengages on.
+ * Release spring and snapped-mode response. Continuous mode derives a
+ * shorter entry response in use-wave-motion.ts.
  *
  * `responseMs: 200` matches the duration of the CSS tween this replaced (so the
  * hover still feels as quick as it did), and the 0.1 bounce is the smallest

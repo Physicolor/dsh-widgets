@@ -23,7 +23,7 @@ import type { RemoteServiceLike } from './data/schedule'
 import { type BridgeSnapshot, type BridgeState } from './runtime/bridge'
 import { buildLiveStats } from './runtime/live-stats'
 import { type Stats } from './data/session-stats'
-import { SAVED_AT_KEY, STORAGE_KEY, loadSavedAt, loadState, normalizePrefs, type Prefs } from './runtime/prefs'
+import { SAVED_AT_KEY, STORAGE_KEY, loadSavedAt, loadState, mergePrefs, normalizePrefs, registeredPrefs, type Prefs } from './runtime/prefs'
 import { STORE_API, flushPendingState, putState, saveState } from './runtime/host-sync'
 import { WidgetsPage } from './surfaces/Settings'
 import { t, installLocale, onLocaleChange } from './i18n'
@@ -31,6 +31,7 @@ import { installSettingsNavGlyph } from './surfaces/settings-nav-glyph'
 import { widgetsToggleIcon } from './render/icons'
 import { readMaxCardSide, readMinCardSide, resolveRailLayout } from './rail/geometry'
 import { createRailMeasure } from './rail/measure'
+import { installStreamLayout } from './rail/stream-layout'
 import { createRailView } from './rail/rail-view'
 import { armFoldInset, releaseFoldInset, syncFoldInset } from './rail/fold-inset'
 
@@ -57,6 +58,9 @@ export const inject = ['slots']
  * before shipping. The returned disposer removes the unit again.
  */
 export { registerExternalUnit, externalUnits, knownSources } from './lib/registry'
+export { defineWidget } from './lib/contract/helpers'
+export { t as widgetText } from './i18n'
+export type { Widget, WidgetSize, WidgetStats, WidgetRenderOut } from './lib/contract/types'
 export { validateExternalUnit, type ExternalWidgetUnit, type ExternalManifest } from './lib/contract/external'
 
 /**
@@ -69,12 +73,14 @@ export function apply(ctx: ClientContext): void {
   // time); fall back to the built-in dictionaries when it is absent. Locale
   // switches re-render every always-mounted surface via the bridge.
   ctx.effect(() => {
-    const disposeLocale = installLocale(ctx.get('locale') as { bind?: (ns: string) => (key: string, params?: Record<string, unknown>) => string; subscribe?: (fn: () => void) => () => void } | undefined, WIDGET_LOCALES)
+    const locale = ctx.get('locale') as Parameters<typeof installLocale>[0]
+    let disposeLocale = installLocale(locale, WIDGET_LOCALES)
     const disposeRegistry = subscribeRegistry(() => {
-      // A third-party unit arrives with its OWN strings (see lib/registry.ts):
-      // re-install so `widget.<id>.name` resolves the moment it is listed. The
-      // merged dictionary is live; the locale SERVICE's copy is not.
-      installLocale(ctx.get('locale') as { bind?: (ns: string) => (key: string, params?: Record<string, unknown>) => string; subscribe?: (fn: () => void) => () => void } | undefined, WIDGET_LOCALES)
+      // Release the old namespace and subscription before installing the
+      // new dictionaries. Unloaded units must not keep a stale slot.
+      disposeLocale()
+      disposeLocale = installLocale(locale, WIDGET_LOCALES)
+      prefs = registeredPrefs(saved)
       emit()
     })
     const disposeListener = onLocaleChange(() => { emit() })
@@ -85,7 +91,8 @@ export function apply(ctx: ClientContext): void {
   // Independent of any active session/dock, so it runs the moment the bundle
   // loads —and it must never touch live-accumulated days.
   try { loadHeatmapStore() } catch { /* best-effort */ }
-  let prefs = loadState()
+  let saved = loadState()
+  let prefs = registeredPrefs(saved)
   let state = { open: prefs.railOpen, hasSession: false, stats: null as Stats | null, usageData: null as UsageData | null, usageMulti: null as UsageMulti | null, commandCode: null as CommandCodeData | null, commandCodeError: null as string | null, usageDaily: null as Record<string, number> | null, commandCodeDaily: null as Record<string, number> | null, sysinfo: null as SysInfo | null, host: null as HostOverview | null, hostError: null as string | null, pricing: null as PriceTable | null, sessionId: null as string | null, cacheTurns: null as CacheTurns | null, github: null as GitHubData | null, githubError: null as string | null, deepseekBalance: null as DeepSeekBalance | null, deepseekBalanceError: null as string | null, schedule: null as BridgeState['schedule'], sources: {} as BridgeState['sources'] }
 
   const listeners = new Set<() => void>()
@@ -102,6 +109,9 @@ export function apply(ctx: ClientContext): void {
    * `railBudget` is declared further down: reading it here would throw (TDZ).
    */
   function emit(): void {
+    // Host hydration and storage events can arrive well after the first render.
+    // Publish the restored rail state and its controls in the same snapshot.
+    if (state.open !== prefs.railOpen) state = { ...state, open: prefs.railOpen }
     bridgeSnapshot = { ...state, prefs: { ...prefs }, railBudget }
     for (const fn of listeners) fn()
   }
@@ -111,7 +121,23 @@ export function apply(ctx: ClientContext): void {
     return bridgeSnapshot
   }
   function setState(patch: Partial<typeof state>): void { state = { ...state, ...patch }; emit() }
-  function setPrefs(patch: Partial<Prefs>): void { prefs = { ...prefs, ...patch }; saveState(prefs); emit() }
+  function setPrefs(patch: Partial<Prefs>): void {
+    saved = mergePrefs(saved, patch)
+    prefs = registeredPrefs(saved)
+    saveState(saved)
+    emit()
+  }
+
+  ctx.effect(() => {
+    let dispose: (() => void) | undefined
+    const followPreference = () => {
+      if (prefs.streamLayout) dispose ??= installStreamLayout()
+      else if (dispose) { dispose(); dispose = undefined }
+    }
+    followPreference()
+    const unsubscribe = subscribe(followPreference)
+    return () => { unsubscribe(); dispose?.() }
+  })
 
   // ---- Boot sync with the authoritative host store. ----
   // localStorage is a fast per-origin cache; the host file (`/api/widgets-state`,
@@ -129,15 +155,16 @@ export function apply(ctx: ClientContext): void {
       const localAt = loadSavedAt()
       if (hostState && hostAt > localAt) {
         // Host is newer (another origin/browser saved it) —adopt + mirror locally.
-        prefs = normalizePrefs(hostState)
+        saved = normalizePrefs(hostState)
+        prefs = registeredPrefs(saved)
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs))
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
           localStorage.setItem(SAVED_AT_KEY, String(hostAt))
         } catch { /* ignore */ }
         emit()
       } else if (hostAt < localAt && localAt > 0) {
         // Local is newer (host file absent/stale —e.g. first run after upgrade).
-        try { await putState(prefs, localAt) } catch { /* best-effort */ }
+        try { await putState(saved, localAt) } catch { /* best-effort */ }
       }
     } catch { /* host unavailable; stay on localStorage only */ }
   }
@@ -169,7 +196,8 @@ export function apply(ctx: ClientContext): void {
     try {
       const raw = localStorage.getItem(STORAGE_KEY)
       if (raw === null) return
-      prefs = normalizePrefs(JSON.parse(raw) as Partial<Prefs>)
+      saved = normalizePrefs(JSON.parse(raw) as Partial<Prefs>)
+      prefs = registeredPrefs(saved)
       emit()
     } catch { /* malformed concurrent write; the next save wins */ }
   }
@@ -256,13 +284,28 @@ export function apply(ctx: ClientContext): void {
   let railBudget = -1
   /** The drawer wrapper, so the yield can be applied on the shell’s own beat. */
   let drawerEl: HTMLDivElement | null = null
+  // Temperature, token totals and trajectory ticks do not move the
+  // transcript. Geometry also has native resize and slot observers.
+  function subscribeLayout(fn: () => void): () => void {
+    let last = prefs, open = state.open, present = state.hasSession, session = state.sessionId, budget = railBudget
+    return subscribe(() => {
+      if (last === prefs && open === state.open && present === state.hasSession &&
+          session === state.sessionId && budget === railBudget) return
+      last = prefs
+      open = state.open
+      present = state.hasSession
+      session = state.sessionId
+      budget = railBudget
+      fn()
+    })
+  }
   const measure = createRailMeasure({
     getPrefs: () => prefs,
     getRailBudget: () => railBudget,
     setRailBudget: (next: number) => { railBudget = next },
     getDrawerEl: () => drawerEl,
     emit,
-    subscribe,
+    subscribe: subscribeLayout,
   })
   ctx.effect(() => measure.install())
 
@@ -295,9 +338,7 @@ export function apply(ctx: ClientContext): void {
       const unavailable = snap.hasSession && resolveRailLayout(snap.prefs, railBudget, readMinCardSide(snap.prefs.panelPadding), readMaxCardSide(snap.prefs.panelPadding, snap.prefs.cardSide)).constrained
       const toggle = (): void => {
         if (unavailable) return
-        const next = !snap.open
-        setState({ open: next })
-        setPrefs({ railOpen: next })
+        setPrefs({ railOpen: !snap.open })
       }
       // An icon-only button owes the user its name twice: `aria-label` for the
       // accessibility tree, `title` for the pointer (the shell turns raw titles
@@ -378,7 +419,12 @@ export function apply(ctx: ClientContext): void {
     },
   ))
 
-  // ---- Official settings-nav glyph for our section. ----
+  // Newer shells select the icon by section id. The old nav adapter only
+  // paints on hosts without this slot.
+  ctx.slots.inject('settings.section.icon', () => ctx.slots.register(
+    { name: 'settings.section.icon', id: 'widgets' },
+    () => widgetsToggleIcon,
+  ))
   ctx.effect(() => installSettingsNavGlyph())
 
   // ---- Rail width + stats-line toggle. ----
@@ -429,7 +475,7 @@ export function apply(ctx: ClientContext): void {
       document.body.classList.toggle('dsx-stats-no-session', !state.hasSession)
       measure.scheduleMeasure()
     }
-    const sub = subscribe(apply)
+    const sub = subscribeLayout(apply)
     apply()
     return () => {
       sub()
@@ -442,9 +488,8 @@ export function apply(ctx: ClientContext): void {
   // ---- Official composer stats-line hide switch (personal preference). ----
   ctx.effect(() => {
     const apply = (): void => { document.body.classList.toggle('dsx-hide-statsline', prefs.hideStatsLine) }
-    const sub = subscribe(apply)
+    const sub = subscribeLayout(apply)
     apply()
     return () => { sub(); document.body.classList.remove('dsx-hide-statsline') }
   })
 }
-

@@ -335,6 +335,11 @@
     "reclaimed": 0
    },
    "source": "s",
+   "tools": {
+    "calls": 0,
+    "failures": 0,
+    "tools": 0
+   },
    "turns": [
     {
      "cacheRead": 0,

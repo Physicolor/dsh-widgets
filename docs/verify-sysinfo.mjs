@@ -4,16 +4,13 @@
 // asserts the /api/sysinfo contract WITHOUT a running DSH service:
 //   - first sample: cpu.util === null (no delta baseline yet)
 //   - payload shape (mem + gpu fields, types)
-//   - ~1s host cache: two immediate calls share one payload
+//   - concurrent polls and the first second AFTER completion share one payload
 //   - a second sample >1s later yields a numeric cpu.util AND a fresh ts
 //
 // Usage:
 //   node docs/verify-sysinfo.mjs
 //
 // Exit 0 = all assertions passed (the route contract is intact).
-import { createRequire } from 'node:module'
-
-const require = createRequire(import.meta.url)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const results = []
@@ -55,11 +52,20 @@ function invoke() {
     writeHead(s, _h) { captured.status = s },
     end(b) { captured.body = String(b ?? '') },
   }
-  return handler({ method: 'GET' }, res).then(() => JSON.parse(captured.body))
+  return handler({ method: 'GET' }, res).then(() => {
+    if (captured.status !== 200) throw Error(`/api/sysinfo returned ${captured.status}`)
+    return JSON.parse(captured.body)
+  })
 }
 
 // ---- Sample 1: shape + first-sample semantics ----
-const s1 = await invoke()
+const startedAt = performance.now()
+const burst = await Promise.all([invoke(), invoke(), invoke()])
+const elapsed = Math.round(performance.now() - startedAt)
+const s1 = burst[0]
+const s2 = await invoke()
+check('parallel callers share one snapshot', burst.every(s=>JSON.stringify(s)===JSON.stringify(s1)) && s1.history.ts.length===1,
+  `requests=${burst.length} histories=${burst.map(s=>s.history.ts.length)} cold=${elapsed}ms`)
 check('status 200', s1.ts > 0, `ts=${s1.ts}`)
 check('payload shape', typeof s1.cpu === 'object' && typeof s1.mem === 'object', JSON.stringify({ cpu: s1.cpu, mem: s1.mem }))
 check('first sample cpu.util null', s1.cpu.util === null, `util=${s1.cpu.util}`)
@@ -72,14 +78,13 @@ if (s1.gpu !== null) {
   console.log('WARN  gpu === null (nvidia-smi absent on this machine — allowed degradation)')
 }
 
-// ---- Cache: immediate repeat shares the ~1s window ----
-const s2 = await invoke()
+// ---- Cache: immediate repeat shares the ~1s window even on a cold GPU ----
 check('~1s cache hit (same ts)', s2.ts === s1.ts, `ts=${s2.ts} === ${s1.ts}`)
 
 // ---- Sample 2 after the cache window: delta util appears + history grows ----
 await sleep(1100)
 const s3 = await invoke()
-check('fresh sample after cache (new ts)', s3.ts > s1.ts, `ts=${s3.ts} > ${s1.ts}`)
+check('fresh sample after cache (new ts)', s3.ts > s1.ts && s3.history.ts.length===2, `ts=${s3.ts} > ${s1.ts}`)
 check('cpu.util numeric on delta sample', typeof s3.cpu.util === 'number' && s3.cpu.util >= 0 && s3.cpu.util <= 100, `util=${s3.cpu.util}`)
 // Sparkline history: parallel arrays, each sample pushes one entry (first is
 // null cpu), capped at HISTORY_CAP (120).

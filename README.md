@@ -12,7 +12,7 @@ description: "A live widget rail on the right: session, machine, quota and cost 
 
 <p align="center">
   <strong>The blank strip beside the conversation, as a grid of live cards — and one click to put it away.</strong><br>
-  61 cards: session · context · background jobs · the machine · quota and spend · peak pricing<br>
+  62 widgets · session · context · background jobs · the machine · quota and spend · peak pricing<br>
   Install each one, size it 2×2 or 2×4, tune it per instance, switch off what you do not watch; a macOS-Dock-style magnification wave follows the pointer.
 </p>
 
@@ -22,7 +22,7 @@ description: "A live widget rail on the right: session, machine, quota and cost 
   <img src="https://img.shields.io/npm/dt/dsh-widgets?style=flat&label=total%20downloads&color=4D6BFE" alt="Total downloads">
   <a href="https://github.com/Physicolor/dsh-widgets/stargazers"><img src="https://img.shields.io/github/stars/Physicolor/dsh-widgets?style=flat&label=%E2%98%85&color=08C" alt="GitHub stars"></a>
   <img src="https://img.shields.io/badge/license-MIT-2EA44F?style=flat" alt="MIT License">
-  <img src="https://img.shields.io/badge/DSH%200.1.x%20%2F%200.2.x-4493F8?style=flat-square" alt="Supported: DeepSeek Harness 0.1.x and 0.2.x">
+  <img src="https://img.shields.io/badge/DSH%200.1.x%20%2F%200.2.x%20%2F%200.3.x-4493F8?style=flat-square" alt="Source targets DeepSeek Harness 0.1.x, 0.2.x and 0.3.x">
 </p>
 
 <p align="center">
@@ -36,19 +36,16 @@ description: "A live widget rail on the right: session, machine, quota and cost 
   <sub>What it looks like once installed (click the left still for the motion: <a href="docs/screenshots/rail-demo.gif">rail-demo.gif</a>, 3.8 MB) · and the market where every card is installed, sized and switched off.</sub>
 </p>
 
-**Install (30 seconds)** — paste these two lines to your DSH agent, or run them yourself:
+**Check the package version first.** The published `dsh-widgets@1.9.3` declares support for Harness 0.1 and 0.2. On 0.3, use a release that explicitly supports 0.3 or [build this checkout](#installation). Keep the host compatibility check enabled.
 
 ```sh
-# `web` is the profile name `dsh web` boots; yours is the directory name under $DSH_HOME/profiles/
+# Replace web if you use a different profile.
 dsh plugin --profile web add dsh-widgets
-# then restart dsh web and hard-refresh the browser (Ctrl+Shift+R)
 ```
 
-> No shell needed either way — say “**install the dsh-widgets plugin, restart web, then tell me**” to your DSH. The rail lives behind the **Widgets** icon in the session header; Settings → **Widgets** installs, reorders and resizes the cards.
+Restart the corresponding Harness service and refresh the client. Open **Widgets** in the session header, then use **Settings → Widgets** to install, reorder and resize cards. On 0.3 the session panel and widgets have independent toggles. When space permits, the panel sits above the widgets.
 
-Works on DeepSeek Harness `0.1.0-rc.6+` (0.1.x) and `0.2.0-rc.1+` (0.2.x).
-
-**What you get** — 61 cards, yours to install, place and tune:
+**This checkout includes 62 widgets.**
 
 - **The session, live** — turns · steps, context level and compaction, tokens and cache hit rate, LLM time, first-token latency, tool calls, background jobs and subagents;
 - **Money and quota** — OpenCode Go's rolling / weekly / monthly windows; Command Code's 5-hour / weekly / monthly limits with one tap to cycle the whole key pool, its credit balances, a month-end projection and today's budget;
@@ -66,7 +63,9 @@ DeepSeek-Harness Widgets puts a **widget rail** on the right side of the DeepSee
 
 ## Website / Showcase
 
-A self-contained showcase site lives in [`website/`](website/) and is live at **https://physicolor.github.io/dsh-widgets/** — what dsh-widgets is, why it exists, all 61 real widgets, the **DSH Widget Design Grammar** (the real unit/spacing/magnification formulas from `src/client/index.ts`, with an interactive rail running the actual magnification + right-anchored reflow), **Widget Anatomy** (a real card at ×2 with every padding, gap and inset measured from the DOM), the **DSH Visual Audit** (13 declared rules scored over all 61 widgets from live `getBoundingClientRect` measurements — rule-based, not a model), the widget-unit architecture, the production workflow, and a requirement-form → widget-spec generator. Plain HTML/CSS/JS, no build step, all paths relative for the project Pages base path. `node website/verify.mjs` self-verifies (static + SEO + Edge-headless browser checks, 88 checks); the widget table, the static gallery markup and the JSON-LD `ItemList` are generated from the manifests by `node website/gen-site.mjs` (`--check` fails on drift); `node website/gen-og.mjs` regenerates the social card. Deploy: see `website/README.md`.
+The [GitHub Pages showcase](https://physicolor.github.io/dsh-widgets/) previews cards and produces design specifications. Install the plugin through Harness. The showcase can lag behind the repository and the [npm package](https://www.npmjs.com/package/dsh-widgets).
+
+For developers, see the [standalone plugin example](examples/steps-per-turn/), [registration guide](docs/workflow/10-third-party-units.md) and [site deployment notes](website/README.md).
 
 ---
 
@@ -91,22 +90,20 @@ The rail's **top edge** sits on the session header's bottom edge (`--dsx-rail-to
 
 ### Continuous Magnification
 
-macOS-Dock-style hover magnification with two follow modes (toggle in **Settings → Widgets → Look & Layout → Hover Magnify → Continuous Magnify**):
+Choose **Settings → Widgets → Look & Layout → Hover Magnify** to set the peak between 1.0× and 1.4× in 5% increments.
 
-- **Stepless (continuous follow)**: truly stepless — every card's scale is driven by its own continuous Euclidean distance to the pointer, so the peak glides smoothly between cards on any pointer movement. It snaps to its steady right-anchored geometry every frame (`transition: none`), so a card's right edge stays flush with the rail even mid-motion — no width/right desync while the pointer moves.
-- **Discrete (default)**: reuses the same continuous geometry but snaps the pointer onto a quantized grid (row/column centres + the midpoints between adjacent ones: 2·rows−1 Y points, 2·cols−1 X points), with the same spring gliding the peak between grid points.
+- **Continuous Magnify** uses the pointer's distance to each card. The active edge lights up immediately and nearby cards rise with it. The spring uses a 68 ms response parameter on entry and 200 ms on release. These describe the curve. Actual frame timing depends on device load.
+- **Snapped mode** is the default. It uses row and column centers and their midpoints to avoid unnecessary calculations. The system's reduced motion preference skips both the spring and the vertical rail animation.
 
-The wave's progress is **one spring, written every animation frame**: `displayed = 1 + (target − 1) · p`, where `target` is the live pointer geometry and `p` springs between rest (`0`) and engaged (`1`) on an Apple-parameterised curve (`response 200ms`, `bounce 0.1` — ≈250ms to settle, ~0.15% overshoot ≈0.4px). Both factors are continuous, so enter, follow and leave are one uninterrupted motion in both directions; a pointer that keeps moving only moves `target`, which can never retarget the curve (two earlier shapes — a plain CSS transition and a frozen target — both failed on exactly that, and both are gone). Releasing runs the same formula backwards, and `prefers-reduced-motion` writes `p` in a single frame.
+The overlay updates positions and scales while the reading width stays fixed. Wide cards still span two columns. The wheel scrolls the rail by whole rows. Continuous mode prepares the visible tiles in idle batches to reduce the first-hover stall.
 
-In both modes the magnified deck is painted by a fixed overlay **outside** the rail's scroll-clip box, so leftward growth escapes clipping while the resting rail width (and the conversation column distance) never changes. Scaling preserves the square card shape and constant spacing; magnification is adjustable in settings (`1.0–1.4`).
+### Using the rail with Harness
 
-Entering and leaving a card is **one continuous move**, not two decks cross-fading: at rest the overlay is pixel-identical to the real cards, so the hand-over happens when both agree exactly (invisible), and the following ~250ms writes every card's top/right/width/height together with its scale into the wave on that one spring — and back out on leave, returning to the resting geometry before the real deck takes over. The hovered card keeps its brand-blue outline inside the magnified layer.
+The native session panel and the widgets have separate toggles. When both are open, the panel sits above the widgets. The rail moves up as the native panel fades away. The panel keeps its own animation.
 
-Entering is a **compositing** cost, not a repaint one, and the fix is a permanent hint: the overlay's 15 slots (and the bottom **Settings** gear) carry `will-change: transform` at all times, so their layers exist before the pointer arrives — measured with the hint gated on the hover: the natural enter opened with a 63ms layer-promotion + raster frame, and with it permanent the same enter ran 16ms with zero dropped frames. An earlier "raster prewarm" (flipping the overlay visible for 64ms while the rail was idle) has been REMOVED: it almost never coincided with a real hover, and the stall came back on every enter without the permanent hint.
+**Settings → Widgets → Look & Layout → Host UI → Optimize long conversations** is on by default. When the host chat styles match a verified build, the plugin adjusts a few selectors in memory and lets the browser skip painting distant messages. Turn this off to restore the original rules on the current page. Host files and saved conversations remain unchanged.
 
-The rail and the magnify overlay are driven by **ONE shared pointer surface** (they are siblings by necessity — the overlay must escape the rail's scroll-clip box), and that surface is **geometrically continuous**: while the wave is live the layer itself is hit-capable and its hit box is widened leftwards by the maximum amount the cards overhang the rail (with the left padding compensated so the cards do not move). Cards, the gaps between them, and the strip a magnified card opens past the rail's left edge therefore all stay on the surface — otherwise a gap resolves to the conversation behind, which showed up as "hovering exactly in the gap cancels the wave" and "at the edge it keeps zooming in and out". A genuine leave still ends the wave (with a 6px tolerance so a pixel of jitter cannot flip it), and **the wheel over a magnified card still scrolls the rail** (intercepted as row-detent scrolling and stopped from reaching the conversation behind).
-
-The overlay is **portaled to `<body>`** (2026-10-01): it has to out-stack `shell.overlay` (z-index 20 — that is where harness-ui-harmonizer draws the wrapped center card's chrome), while the rail's own seat is only 7, and no z-index applied inside a stacking context can climb out of it. Portaled, the layer competes at the root context with `z-index: 26`: above the official right panel (10) and the shell overlay (20), below the settings panel (30). Three consequences, all handled: the pointer focus is driven by a window-level `mousemove` (the layer is no longer inside that wrapper subtree, so a pointer resting on a magnified card would otherwise freeze the wave), the wheel listener is attached to the layer as well (while it is live its own box covers the whole rail, so the wheel would land on it instead of the rail), and the reveal class for the 设置 tile rides the layer too (its mirrored button lives under `<body>` now).
+See the [performance tests and compatibility notes](docs/FIX-2026-12-26-motion.md) (Chinese).
 
 ### Loading skeletons
 
@@ -194,6 +191,7 @@ another. The still on the first screen is only the resting rail; the motion is h
 | First-token latency | average TTFT |
 | Rate | decode throughput (tok/s) |
 | Cache hits | input cache-hit ratio |
+| Cache trend | per-turn cache hit rates and the session-wide rate |
 | Tokens | input / output token counts |
 | Session Overview (2×4) | the session numbers the stats line above was split into, on ONE 2×4: **turns / LLM / tools / rate** by default, **up to ten**, picked and ordered in the component config (the `metrics` field: name left · switch right · **drag the row itself** to reorder — no grip; the insertion indicator is the product's own blue arrow-line). Five figures per row, then two balanced rows (6→3+3, 8→4+4, 10→5+5). All twelve selectable numbers (turns, steps, LLM, tools, TTFT, rate, cache, in, out, context, active, todo) go through the SAME formatters the single cards use, so a number never means two things, and a unit that no longer fits (five per row) falls back to the bare figure. The gap between two figures is the card's own inner padding, exactly like the System Monitor rings. A 2×2 card prints its figure at 20px where a board figure is 13px — the board scans a row, the card shows one number, and both ship |
 | Context waterline | system/tool/message segment bars + breakdown; 2×2 and 2×4 supported |
@@ -307,12 +305,18 @@ A 2×2-only peak-pricing card showing whether the current moment is inside a Dee
 ## Installation
 
 ```sh
-# via npm (plugin market)
+# Choose one compatible source.
 dsh plugin --profile web add dsh-widgets
 
-# local development (link)
-dsh plugin --profile web add link:D:/dsh-home/plugins/dsh-widgets
+# Alternatively, build from the repository root.
+pnpm install --frozen-lockfile
+pnpm run build
+npm pack
+# Use the filename printed by npm pack.
+dsh plugin --profile web add ./dsh-widgets-1.9.6.tgz
 ```
+
+For development, `dsh plugin --profile web add link:<absolute-repo-path>` links a built checkout. Substitute the path before running it. Linked profiles share that directory's build output.
 
 After installing, **hard-refresh the browser** (Ctrl+Shift+R) and click the "Components" (widgets) icon in the session header to expand the rail. The OpenCode Go widget needs `OPENCODE_GO_API_KEY` configured in the Models settings.
 
@@ -327,14 +331,14 @@ pnpm check:registry  # discovery guard only
 node scripts/validate-widget-unit.mjs [dir]   # widget-unit contract validator (Worker self-check / review)
 ```
 
-> **The project typechecks clean**, so `pnpm check` is a hard gate, and `node scripts/gates.mjs` runs the offline gates (G1–G14) with no browser, no network and no running service; the roster names what each one proves. [`docs/architecture/CODE_MAP.md`](docs/architecture/CODE_MAP.md) is the map of where everything lives, and [`docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md`](docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md) records what each restructure step was verified against.
+> **The project typechecks clean**, so `pnpm check` is a hard gate, and `node scripts/gates.mjs` runs the offline gates (see `pnpm test:list`) with no browser, no network and no running service; the roster names what each one proves. [`docs/architecture/CODE_MAP.md`](docs/architecture/CODE_MAP.md) is the map of where everything lives, and [`docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md`](docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md) records what each restructure step was verified against.
 
 - `peerDependencies`: `@deepseek-ai/cordis`, `@deepseek-ai/dsh-client-ui-slots` (both provided by the DSH web profile; `@deepseek-ai/dsh-client-runtime` was retired in DSH 0.1.5);
 - `cordis.patch.yml` inserts one `widgets` row; the host half and browser half are loaded by the loader and client-modules respectively.
 
 ## Compatibility
 
-- DeepSeek Harness `0.1.0-rc.6` and later `0.1.x`, plus `0.2.0-rc.1` and later `0.2.x` — in the browser and in the desktop app;
+- The manifest covers Harness 0.1.x from rc.6, 0.2.x from rc.1, 0.3.x from rc.1, and the 0.4 prerelease ranges starting at `0.4.0-rc.2` / `0.4.1-alpha.1`. Actual isolated host regression targets `0.3.0-rc.3`, `0.4.0-rc.2` and `0.4.1-alpha.1`. Long-chat CSS optimization is enabled only for recognized, measured stylesheet cohorts; on 0.4 unknown cohorts native styles remain untouched.
 - Integrates via `conversation.input.overlay` / `conversation.session.header.utilities` / `conversation.composer.dock` / `settings.section`;
 - Coordinates explicitly with `dsh-better-sidebar`'s right rail: the rail reads the official right-bar column (keeping `--dsh-sidebar-width` as a fallback for older better-sidebar builds) and its header capsule registers at `order: 5` so the two toggles cannot swap places on a bundle reload; no residue after uninstall.
 
@@ -342,9 +346,16 @@ node scripts/validate-widget-unit.mjs [dir]   # widget-unit contract validator (
 
 Every release, entry by entry — including the measurement behind each change — lives in **[`CHANGELOG.md`](CHANGELOG.md)** ([中文](CHANGELOG.zh-CN.md)); each version is also published as a [GitHub Release](https://github.com/Physicolor/dsh-widgets/releases) anchored to the commit that shipped it. Raw evidence (CDP probes, screenshots, JSON receipts, per-incident fix records) lives under [`docs/`](docs/). This README keeps only the current release at a glance.
 
-### What's new — v1.9.3
+### v1.9.6
 
-**Two cards read the session's whole log.** The 上下文压缩 counter used to fold only the page the client had loaded (`PAGE_MESSAGES = 50`), so `session-d5d370f4` — folded twice in its log, read as 2 by dsh-context — printed 0, both checkpoints sitting behind the loaded tail page. The host now folds the session store's full log (`compactions` on `/api/widgets-cache-turns`, the same answer the cache-trend card reads, requested by either card alone). The 额度预测 card's 今日用量 is fixed in the same release: since 2026-11-18 every Command Code request is logged under the pool (`provider: 'magpie'`, model `commandcode/…`), so its old `provider=commandcode` scope matched nothing and the number froze; the new `family=commandcode` scope sums the direct routes and the pool routes as one plan (measured the same day: 217.1M tokens, where the exact-provider scope had no row at all). Also in this release:
+- Integrated the previously unreleased 1.9.4/1.9.5 changes, fixed native summary/rail interaction, smooth hover, chart resizing, and full-log collection.
+- Added exact 0.4 peer-range and keyed chat data compatibility: settled message usage, trajectory and tools without a recursive render loop. Standalone usage accounts observed committed steps, not provider billing.
+- Scheduled-task catalog changes refresh through the root Remote event, and paused/ended tasks do not count as upcoming.
+- Isolated packed tests cover 240-turn transcripts, 153 real local stream chunks, precise accounting and repeated reload; no CSS override for unrecognized hosts.
+
+### Previous release v1.9.3
+
+**Two cards read the session's whole log.** The 上下文压缩 counter used to fold only the page the client had loaded (`PAGE_MESSAGES = 50`), so `recorded-session` — folded twice in its log, read as 2 by dsh-context — printed 0, both checkpoints sitting behind the loaded tail page. The host now folds the session store's full log (`compactions` on `/api/widgets-cache-turns`, the same answer the cache-trend card reads, requested by either card alone). The 额度预测 card's 今日用量 is fixed in the same release: since 2026-11-18 every Command Code request is logged under the pool (`provider: 'magpie'`, model `commandcode/…`), so its old `provider=commandcode` scope matched nothing and the number froze; the new `family=commandcode` scope sums the direct routes and the pool routes as one plan (measured the same day: 217.1M tokens, where the exact-provider scope had no row at all). Also in this release:
 
 - **The market box has a 360px floor** (v1.9.2): no more 0px collapse in DS Bot's content-sized settings page;
 - **The rail is anchored to the window again** (v1.9.1): the drawer is portaled to a body-level host, so the rail and the 置顶摘要 card stay in the right column (`scripts/verify-rail-anchor.cjs`, 10/10);
@@ -367,7 +378,7 @@ The widget system is now built for scale: each widget is an independent, contrac
 - **Peak-pricing holiday table, once a year**: the statutory ranges live in `src/widgets/peak-pricing/holidays.ts`, transcribed from the State Council General Office's annual notice (2026 = Guoban Famingdian [2025] No. 7). The next year's dates are published around November of the year before — add the ranges and extend `HOLIDAY_YEARS`; until then the card keeps weekday behaviour, flags the gap in its hover hint, and the per-card **extra off-peak days** field covers it. Still open on the same card: a weekday-set customization (the windows and the time zone are already editable);
 - **Utility widgets**: one-click compact (needs DSH official compaction) and more;
 - **External integrations**: Feishu / WeChat push & interaction, keys strictly via DSH credentials;
-- **Widget marketplace**: open a third-party widget registration mechanism so community widgets can join like plugins — the unit + discovery architecture (v1.3.0) is the carrier; a future `widgets-market` bundle can drop units into `src/widgets/` the same way;
+- **Widget marketplace** supports registration by a separate plugin. Next steps include source labels, review and update handling.
 - **More locales**: the dictionary layer now has zh/en for every key — adding `ja`/`ko` etc. is a pure dictionary extension;
 - **Cross-device sync** (optional): today each DSH service keeps its own `dsh-widgets-state.json` — a cloud/account sync layer could share one configuration across machines, but local-first independence is the deliberate default.
 

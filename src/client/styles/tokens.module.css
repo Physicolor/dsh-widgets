@@ -30,8 +30,8 @@
      fallback variable is the correct value anyway (see applyRailRight). */
   --dsx-rail-right: var(--dsx-rightbar-w, var(--dsh-sidebar-width, 0px));
 }
-@supports (anchor-name: --dsx-center) {
+@supports (right: anchor(--dsx-center right, anchor(--dsx-legacy-center right, 0px))) {
   :root {
-    --dsx-rail-right: anchor(--dsx-center right, var(--dsx-rightbar-w, var(--dsh-sidebar-width, 0px)));
+    --dsx-rail-right: anchor(--dsx-center right, anchor(--dsx-legacy-center right, var(--dsx-rightbar-w, var(--dsh-sidebar-width, 0px))));
   }
 }

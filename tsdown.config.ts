@@ -13,7 +13,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { basename, dirname, resolve as resolvePath, sep } from 'node:path'
+import { dirname, relative, resolve as resolvePath, sep } from 'node:path'
 import type { UserConfig } from 'tsdown'
 import { transform } from 'lightningcss'
 
@@ -75,24 +75,30 @@ const clientConfig: UserConfig = {
   dts: false,
   sourcemap: true,
   clean: false,
-  external: [...PLATFORM_MODULES],
+  deps: {
+    neverBundle: [...PLATFORM_MODULES],
+    alwaysBundle: (id: string) => (PLATFORM_MODULES.includes(id as never) ? undefined : true),
+  },
   define: {
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
     'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
     'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
   },
-  noExternal: (id: string) => (PLATFORM_MODULES.includes(id as never) ? undefined : true),
   plugins: [
     {
       name: 'dsh-css-modules-inline',
       resolveId(source: string, importer: string | undefined) {
         if (!source.endsWith('.module.css')) return null
         const abs = importer !== undefined ? sourceAssetPath(source, importer) : source
-        return CSS_VIRTUAL_PREFIX + abs + CSS_VIRTUAL_SUFFIX
+        // Virtual ids also appear in region comments. Keep the build
+        // reproducible and avoid shipping the developer's absolute path.
+        const rel = relative(process.cwd(), abs).split(sep).join('/')
+        return CSS_VIRTUAL_PREFIX + rel + CSS_VIRTUAL_SUFFIX
       },
       async load(virtualId: string) {
         if (!virtualId.startsWith(CSS_VIRTUAL_PREFIX)) return null
-        const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
+        const rel = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
+        const fileId = resolvePath(rel)
         this.addWatchFile(fileId)
         const source = await readFile(fileId)
         const { code, exports: cssExports } = transform({
@@ -108,9 +114,7 @@ const clientConfig: UserConfig = {
         // the same <style data-plugin-css> id (the loader dedupes on it). Use
         // the src-relative path (e.g. `dsh-widgets/widgets/peak-pricing/index.module.css`)
         // so per-widget styles stay isolated.
-        const rel = fileId.split(sep).join('/')
-        const at = rel.indexOf('/src/')
-        const tagId = `${PLUGIN_ID}/${at >= 0 ? rel.slice(at + 1) : basename(fileId)}`
+        const tagId = `${PLUGIN_ID}/${rel}`
         return [
           `const css = ${JSON.stringify(code.toString())};`,
           `const tagId = ${JSON.stringify(tagId)};`,

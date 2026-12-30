@@ -43,6 +43,8 @@ export interface ScheduleRemoteFace {
  *  dependency — see the resolution note in `client/index.ts`. */
 export interface RemoteServiceLike {
   schedule?: ScheduleRemoteFace
+  /** Host Remote root owns schedule/changed (verified in official clients). */
+  $on?: (eventName: string, listener: () => void) => (() => void) | void
   commands?: { execute?: (agent: unknown, line: string) => Promise<unknown> }
 }
 
@@ -85,7 +87,7 @@ export function normalizeScheduleCatalog(value: unknown): ScheduleEntryInfo[] {
       // record written before titles existed.
       title: str(r.title) ?? str(r.prompt) ?? id,
       at,
-      status: r.status === 'inactive' ? 'inactive' : 'active',
+      status: r.status === 'active' ? 'active' : 'inactive',
       kind: kind !== undefined && KINDS.has(kind) ? (kind as ScheduleEntryInfo['kind']) : 'at',
       ...(num(r.everySeconds) === undefined ? {} : { everySeconds: num(r.everySeconds) }),
       ...(str(r.time) === undefined ? {} : { time: str(r.time) }),
@@ -126,11 +128,12 @@ export async function readScheduleCatalog(face: ScheduleRemoteFace | undefined):
 }
 
 /** Subscribe to `schedule/changed`; returns a disposer that is always callable. */
-export function subscribeScheduleChanged(face: ScheduleRemoteFace | undefined, listener: () => void): () => void {
-  const on = face?.$on
+export function subscribeScheduleChanged(remote: RemoteServiceLike | undefined, listener: () => void): () => void {
+  const owner = typeof remote?.$on === 'function' ? remote : remote?.schedule
+  const on = owner?.$on
   if (typeof on !== 'function') return () => { /* nothing to undo */ }
   try {
-    const off = on.call(face, 'schedule/changed', listener)
+    const off = on.call(owner, 'schedule/changed', listener)
     return typeof off === 'function' ? off : () => { /* the face owns teardown */ }
   } catch {
     return () => { /* a face that cannot subscribe is a face that cannot change */ }

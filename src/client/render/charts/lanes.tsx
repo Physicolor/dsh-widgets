@@ -52,12 +52,34 @@ const LANE_GAP_RATIO = 0.08
 const LANE_GAP_MAX_PX = 1
 const LANE_MIN_PX = 2
 
+// Scale a full-width strip from its left edge. Resolve the two pixel
+// minimum against the actual lane, including the card's borders. Older
+// engines retain the original percentage geometry and transitions.
+const SCALE_FLOOR = 'calc(' + LANE_MIN_PX + 'px / max(2px, 100cqw))'
+const MOVE_STRIPS = typeof CSS !== 'undefined' && CSS.supports('scale', 'max(.1, ' + SCALE_FLOOR + ') 1')
+
+function segmentStyle(left: number, width: number, gap: number): React.CSSProperties {
+  if (!MOVE_STRIPS) return {
+    left: `calc(${left.toFixed(4)}% + ${gap.toFixed(4)}%)`,
+    width: `max(${LANE_MIN_PX}px, calc(${width.toFixed(4)}% - ${(2 * gap).toFixed(4)}%))`,
+    minWidth: LANE_MIN_PX,
+    borderRadius: LANE_RADIUS,
+  }
+  const ratio = `max(${((width - 2 * gap) / 100).toFixed(6)}, ${SCALE_FLOOR})`
+  return {
+    left: 0, width: '100%',
+    translate: `${(left + gap).toFixed(4)}%`,
+    scale: ratio + ' 1',
+    borderRadius: `calc(${LANE_RADIUS}px / ${ratio}) / ${LANE_RADIUS}px`,
+  }
+}
+
 export function LanesChart({ chart, side, width, pad, scale }: ChartProps): React.ReactElement | null {
   const lanes = chart.kind === 'lanes' ? chart.lanes : undefined
   // The first index of the tail that ARRIVED since the previous render (`-1` when
   // nothing did, and on the first render of a card): a beat that just came in grows
   // out of its own left edge (`dsx-lane-seg-enter`), while every beat already drawn
-  // slides to its new slot through the `left`/`width` transition on `.dsx-lane-seg`.
+  // slides to its new slot through the segment's CSS transition.
   // Without the split, a roll of the window either teleported the new bar or
   // replayed the entrance for the whole strip.
   const enteringFrom = useEnteringTail(lanes?.length ?? 0)
@@ -139,10 +161,7 @@ export function LanesChart({ chart, side, width, pad, scale }: ChartProps): Reac
               position: 'absolute',
               top: 0,
               bottom: 0,
-              left: `calc(${left.toFixed(4)}% + ${gap.toFixed(4)}%)`,
-              width: `max(${LANE_MIN_PX}px, calc(${width.toFixed(4)}% - ${(2 * gap).toFixed(4)}%))`,
-              minWidth: LANE_MIN_PX,
-              borderRadius: LANE_RADIUS,
+              ...segmentStyle(left, width, gap),
               background: LANE_TONES[kind] ?? LANE_TONES.input,
               // The official base span is .78; 模型 and 工具 override it to 1.
               opacity: kind === 'input' ? 0.78 : 1,
@@ -160,7 +179,7 @@ export function LanesChart({ chart, side, width, pad, scale }: ChartProps): Reac
       }, ...segs)
     })
     return React.createElement('div', {
-      className: 'dsx-lanes',
+      className: 'dsx-lanes' + (MOVE_STRIPS ? ' dsx-lanes-motion' : ''),
       // `flex: 1` = own every pixel the card body has left; the top margin is the
       // card's own spacing token (the same 6px the body gap uses), so the block
       // starts at a normal distance under the grey caption instead of butting

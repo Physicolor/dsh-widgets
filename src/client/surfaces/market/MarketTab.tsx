@@ -12,7 +12,7 @@ import { WIDGETS, useWidgetRegistry } from '../../lib/registry'
 import { groupOf, instanceKey, sizesOf, widgetDesc, widgetName, widgetSimToggle } from '../../lib/contract/helpers'
 import type { UsageData, WidgetRenderOut, WidgetSize, WidgetStats } from '../../lib/contract/types'
 import { nextSim } from '../../render/preview/sim'
-import { marketGroupMatches } from './search'
+import { marketSearchHits } from './search'
 import { CardBody } from '../../render/CardBody'
 import { buildPreviewStats, exampleOut } from '../../render/preview/example-out'
 import { ChevronLeftIcon, ChevronRightIcon, gridViewIcon, listViewIcon, searchIcon } from '../../render/icons'
@@ -125,12 +125,14 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
   // on effectiveMaxWidgets. Every "can I add another" test reads THIS, never the
   // raw preference.
   const maxPlaceable = effectiveMaxWidgets(prefs)
+  const limitId = React.useId()
   const [previewGroup, setPreviewGroup] = React.useState<string | null>(null)
   const [previewIdx, setPreviewIdx] = React.useState(0)
-  const galleryRef = React.useRef<HTMLDivElement | null>(null)
+  const [gallery, setGallery] = React.useState<HTMLDivElement | null>(null)
+  const searchRef = React.useRef<HTMLInputElement | null>(null)
   const [colW, setColW] = React.useState(0)
   React.useLayoutEffect(() => {
-    const el = galleryRef.current
+    const el = gallery
     if (el === null) return
     const measure = (): void => {
       const w = el.clientWidth
@@ -141,7 +143,7 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [view])
+  }, [gallery])
   // iOS-style zoom: the clicked card grows and travels into the preview slot
   // instead of the stage simply appearing. `zoom` carries the source rect; the
   // target is measured from the stage's card once it has rendered.
@@ -195,15 +197,35 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     if (entry) entry.members.push(w)
     else groups.set(g, { representative: w, members: [w] })
   }
-  const marketGroups = Array.from(groups.values()).map(({ representative, members }) => ({
-    widget: representative,
-    entry: {
-      id: groupOf(representative),
-      label: groupLabel(representative),
-      members: members.map((m) => ({ id: m.id, name: widgetName(m), desc: widgetDesc(m) })),
-    },
-  }))
-  const list = marketGroups.filter((g) => marketGroupMatches(g.entry, q)).map((g) => g.widget)
+  // A plugin can unload while its preview is on screen.
+  const previewGone = previewGroup !== null && !groups.has(previewGroup)
+  React.useEffect(() => {
+    if (!previewGone) return
+    setPreviewGroup(null)
+    setZoom(null)
+    setLastSource(null)
+    setAnim(null)
+  }, [previewGone])
+  const list = Array.from(groups.values()).flatMap(({ representative, members }) => {
+    const label = groupLabel(representative)
+    const entry = {
+      id: groupOf(representative), label,
+      members: members.map(m => ({ id: m.id, name: widgetName(m), desc: widgetDesc(m) })),
+    }
+    return marketSearchHits(entry, q).map(hit => {
+      const widget = members[hit.index]
+      const showGroup = hit.group && members.length > 1
+      const title = hit.group || label === widgetName(widget) ? label
+        : t('market.memberLabel', { name: widgetName(widget), group: label })
+      const summary = showGroup
+        ? members.slice(0, 4).map(widgetName).join(t('market.separator')) + (members.length > 4 ? '…' : '')
+        : widgetDesc(widget)
+      const badge = showGroup
+        ? t('market.variantCount', { n: members.reduce((a, x) => a + sizesOf(x).length, 0) })
+        : sizesOf(widget).map(s => s.replace('x', '×')).join(' / ')
+      return { widget, title, summary, badge, rank: hit.rank }
+    })
+  }).sort((a, b) => a.rank - b.rank)
   /** Open a group's preview, seeding the zoom from the clicked card/tile. */
   const openGroup = (w: (typeof WIDGETS)[number], from: 'list' | 'grid'): void => {
     const sizes = sizesOf(w)
@@ -225,7 +247,9 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     // keyframes are done, which also unmounts the (now hidden) market layer.
     if (!MARKET_HERO) window.setTimeout(() => setAnim(null), 400)
     setPreviewGroup(groupOf(w))
-    setPreviewIdx(0)
+    const members = groups.get(groupOf(w))?.members ?? []
+    const variants = members.flatMap(m => sizesOf(m).map(s => instanceKey(m.id, s)))
+    setPreviewIdx(Math.max(0, variants.indexOf(instanceKey(w.id, size))))
   }
   /** Leave the preview. With the hero OFF this is a pure shared-axis pop: the
    *  preview slides out, the market slides back in, and the stage is dropped when
@@ -277,16 +301,16 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     React.createElement('div', { className: 'dsx-marketbar' },
       React.createElement('div', { className: 'dsx-searchwrap' },
         React.createElement('span', { className: 'dsx-searchicon' }, searchIcon),
-        React.createElement('input', { type: 'search', placeholder: t('market.search'), className: 'dsx-search', value: q, onChange: (e) => setQ(e.target.value) }),
+        React.createElement('input', { type: 'search', ref: searchRef, 'aria-label': t('market.search'), placeholder: t('market.search'), className: 'dsx-search', value: q, onChange: (e) => setQ(e.target.value) }),
       ),
       React.createElement('div', { className: 'dsx-viewtoggle' },
         React.createElement('button', {
-          type: 'button', className: 'dsx-viewbtn', 'data-active': view === 'list',
+          type: 'button', className: 'dsx-viewbtn', 'data-active': view === 'list', 'aria-pressed': view === 'list',
           'aria-label': t('market.viewList'), title: t('market.viewList'),
           onClick: () => setView('list'),
         }, listViewIcon),
         React.createElement('button', {
-          type: 'button', className: 'dsx-viewbtn', 'data-active': view === 'grid',
+          type: 'button', className: 'dsx-viewbtn', 'data-active': view === 'grid', 'aria-pressed': view === 'grid',
           'aria-label': t('market.viewGrid'), title: t('market.viewGrid'),
           onClick: () => setView('grid'),
         }, gridViewIcon),
@@ -294,9 +318,13 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     ),
     // The market list owns its own scroll now that the panel body does not
     // (`overflow: hidden` on `.dsx-stats-addpanel-body`).
-    view === 'grid'
-      ? React.createElement('div', { className: 'dsx-gallery', tabIndex: -1, ref: galleryRef },
-        list.map((w) => {
+    list.length === 0
+      ? React.createElement('div', { role: 'status', style: { padding: '40px 0', textAlign: 'center' } },
+          React.createElement('p', null, t('market.noResults')),
+          React.createElement('button', { type: 'button', className: 'dsx-btn', onClick: () => { setQ(''); searchRef.current?.focus() } }, t('market.clearSearch')))
+      : view === 'grid'
+      ? React.createElement('div', { className: 'dsx-gallery', tabIndex: -1, ref: setGallery },
+        list.map(({ widget: w, title, summary }) => {
           const sizes = sizesOf(w)
           // One representative preview per group: the first supported size (2×2
           // preferred), the same simulated output the stage renders.
@@ -315,7 +343,7 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
           // reference widget gallery shows nothing but the widget and its name).
           return React.createElement('div', {
             key: w.id, role: 'button', tabIndex: 0, className: 'dsx-gcard', 'data-gid': w.id,
-            title: widgetDesc(w),
+            title: summary,
             onClick: () => openGroup(w, 'grid'),
             onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openGroup(w, 'grid') } },
           },
@@ -330,16 +358,12 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
                 style: { position: 'absolute', top: 0, left: 0, width: gW, transform: `scale(${fit.toFixed(4)})`, transformOrigin: 'top left', display: 'block' },
               }, out ? React.createElement(CardBody, { out, unit: gUnit, width: size === '2x4' ? gW : undefined, squircle: prefs.squircle, cornerPercent: prefs.cornerPercent, pinBox: true }) : null),
             ),
-            React.createElement('span', { className: 'dsx-gcap' }, groupLabel(w)),
+            React.createElement('span', { className: 'dsx-gcap' }, title),
           )
         }),
       )
       : React.createElement('div', { className: 'dsx-mlist', style: { overflowY: 'auto', minHeight: 0 } },
-        list.map((w) => {
-          const gw = WIDGETS.filter((x) => groupOf(x) === groupOf(w))
-          // Instance count = every widget at every supported size (a 2×2 and a
-          // 2×4 of the same widget are two independent market entries).
-          const instanceCount = gw.reduce((a, x) => a + sizesOf(x).length, 0)
+        list.map(({ widget: w, title, summary, badge }) => {
           // NO trailing control and NO installed marker: a market card is a
           // GROUP, and "已添加" on a group is ambiguous — one instance added or
           // all of them? (the user's argument). The card's own click opens the
@@ -354,16 +378,16 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
             ring,
             React.createElement('span', { className: 'dsx-mbody' },
               React.createElement('span', { className: 'dsx-mhead' },
-                React.createElement('span', { className: 'dsx-mname' }, groupLabel(w)),
-                React.createElement('span', { className: 'dsx-badge' }, String(instanceCount)),
+                React.createElement('span', { className: 'dsx-mname' }, title),
+                React.createElement('span', { className: 'dsx-badge' }, badge),
               ),
-              React.createElement('span', { className: 'dsx-mdesc' }, widgetDesc(w)),
+              React.createElement('span', { className: 'dsx-mdesc' }, summary),
             ),
           )
         }),
       ),
   )
-  if (previewGroup !== null) {
+  if (previewGroup !== null && !previewGone) {
     // Every supported size is its own selectable instance (2×2 first, then
     // 2×4), so multi-size widgets like the heatmap appear as independent
     // components instead of a size switcher.
@@ -397,8 +421,11 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     }
     // Everything ships bundled: the market only ADDS the selected instance
     // (widget@size) to the rail. Already-added instances show as disabled.
+    const sizeBlocked = prefs.columns === 1 && curSize === '2x4'
+    const full = !installed && prefs.installed.length >= maxPlaceable
+    const disabled = installed || sizeBlocked || full
     const add = (): void => {
-      if (!w || installed || prefs.installed.length >= maxPlaceable) return
+      if (!w || disabled) return
       setPrefs({
         installed: prefs.installed.concat(curKey),
         order: prefs.order.indexOf(curKey) === -1 ? prefs.order.concat(curKey) : prefs.order,
@@ -409,8 +436,6 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
     // In a 1-column layout a 2×4 tile has nowhere to sit: the rail hides those
     // instances, and the market must say so — title struck through, a yellow
     // capsule next to it, and the add button disabled.
-    const oneCol = prefs.columns === 1
-    const sizeBlocked = oneCol && curSize === '2x4'
     const stageBody = React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0, position: 'relative' } },
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
         React.createElement('button', { type: 'button', className: 'dsx-btn', onClick: closeGroup }, t('market.back')),
@@ -418,13 +443,21 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
           React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textDecoration: sizeBlocked ? 'line-through' : undefined, opacity: sizeBlocked ? 0.75 : undefined } }, w ? `${widgetName(w)}${curSize === '2x4' ? ' 2×4' : ' 2×2'}` : ''),
           sizeBlocked ? React.createElement('span', { className: 'dsx-size-warn' }, t('market.sizeBlocked')) : null,
         ),
-        React.createElement('button', { type: 'button', disabled: installed || sizeBlocked || prefs.installed.length >= maxPlaceable, className: installed || sizeBlocked ? 'dsx-btn' : 'dsx-btn dsx-btn-primary', onClick: add, title: sizeBlocked ? t('market.sizeBlockedTitle') : undefined }, installed ? t('market.added') : t('market.add')),
+        React.createElement('button', {
+          type: 'button', disabled, className: disabled ? 'dsx-btn' : 'dsx-btn dsx-btn-primary', onClick: add,
+          style: disabled ? { color: 'var(--dsw-alias-label-secondary)', cursor: 'default' } : undefined,
+          title: sizeBlocked ? t('market.sizeBlockedTitle') : undefined,
+          'aria-describedby': full ? limitId : undefined,
+        }, t(installed ? 'market.added' : full ? 'market.full' : 'market.add')),
       ),
-      !installed && prefs.installed.length >= maxPlaceable
-        ? React.createElement('div', { className: 'dsx-limit-tip' }, t('market.limit', { max: maxPlaceable }))
+      full
+        ? React.createElement('div', {
+            className: 'dsx-limit-tip', role: 'status', id: limitId,
+            style: { position: 'static', alignSelf: 'center', transform: 'none', whiteSpace: 'normal', borderRadius: 10, textAlign: 'center', color: 'var(--dsw-alias-label-secondary)' },
+          }, t(maxPlaceable < prefs.maxWidgets ? 'market.gridLimit' : 'market.limit', { max: maxPlaceable }))
         : null,
       React.createElement('div', { ref: stageRef, style: { flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, padding: '0 4px' } },
-        React.createElement('button', { type: 'button', className: 'dsx-navbtn', 'aria-label': t('market.prevAria'), onClick: prev }, React.createElement(ChevronLeftIcon)),
+        React.createElement('button', { type: 'button', className: 'dsx-navbtn', 'aria-label': t('market.prevAria'), disabled: instances.length < 2, style: { visibility: instances.length < 2 ? 'hidden' : 'visible' }, onClick: prev }, React.createElement(ChevronLeftIcon)),
         React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex', justifyContent: 'center', alignItems: 'center' } },
           out
             ? (() => {
@@ -444,10 +477,14 @@ export function MarketTab({ controller, usageData }: { controller: WidgetsContro
               })()
             : null,
         ),
-        React.createElement('button', { type: 'button', className: 'dsx-navbtn', 'aria-label': t('market.nextAria'), onClick: next }, React.createElement(ChevronRightIcon)),
+        React.createElement('button', { type: 'button', className: 'dsx-navbtn', 'aria-label': t('market.nextAria'), disabled: instances.length < 2, style: { visibility: instances.length < 2 ? 'hidden' : 'visible' }, onClick: next }, React.createElement(ChevronRightIcon)),
       ),
-      React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 } },
-        instances.map((inst, i) => React.createElement('button', { key: inst.w.id + '@' + inst.s, type: 'button', className: i === previewIdx ? 'dsx-dot dsx-dot-active' : 'dsx-dot', 'aria-label': `${widgetName(inst.w)} ${inst.s === '2x4' ? '2×4' : '2×2'}`, onClick: () => setPreviewIdx(i) })),
+      instances.length > 1 && React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 } },
+        React.createElement('span', { 'aria-live': 'polite', style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } },
+          t('market.position', { group: groupLabel(gw[0]), i: previewIdx + 1, n: instances.length })),
+        React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 } },
+          instances.map((inst, i) => React.createElement('button', { key: inst.w.id + '@' + inst.s, type: 'button', className: i === previewIdx ? 'dsx-dot dsx-dot-active' : 'dsx-dot', 'aria-current': i === previewIdx ? 'true' : undefined, 'aria-label': `${widgetName(inst.w)} ${inst.s === '2x4' ? '2×4' : '2×2'}`, onClick: () => setPreviewIdx(i) })),
+        ),
       ),
     )
     return renderLayers(stageBody, anim)

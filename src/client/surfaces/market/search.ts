@@ -33,23 +33,28 @@ export interface MarketSearchGroup {
   members: MarketSearchMember[]
 }
 
-/**
- * Does this group match `query`?
- *
- * - empty / whitespace-only query → true (the unfiltered list);
- * - the group LABEL matches;
- * - or ANY member's id, name or description matches.
- *
- * Matching is case-insensitive and substring-based, exactly as it was — the fix
- * is the SET of strings it looks at, not the comparison.
- */
-export function marketGroupMatches(group: MarketSearchGroup, query: string): boolean {
+export type MarketHit = { index: number; group: boolean; rank: number }
+
+/** A category is a single entry during browsing. A search result opens the
+ * actual matching widget, including an item that only matched by description.
+ * Stable rank keeps registration order within each kind of match. */
+export function marketSearchHits(group: MarketSearchGroup, query: string): MarketHit[] {
   const q = query.trim().toLowerCase()
-  if (q === '') return true
-  if (group.label.toLowerCase().indexOf(q) !== -1) return true
-  return group.members.some((m) =>
-    m.id.toLowerCase().indexOf(q) !== -1
-    || m.name.toLowerCase().indexOf(q) !== -1
-    || m.desc.toLowerCase().indexOf(q) !== -1,
-  )
+  const label = group.label.toLowerCase()
+  const category = [{ index: 0, group: true, rank: 0 }]
+  if (!q || label === q) return category
+  const hits: MarketHit[] = []
+  group.members.forEach(({ name, id, desc }, index) => {
+    const title = name.toLowerCase()
+    const key = id.toLowerCase()
+    const rank = title === q || key === q ? 0
+      : title.includes(q) || key.includes(q) ? 1 : desc.toLowerCase().includes(q) ? 2 : -1
+    if (rank >= 0) hits.push({ index, group: false, rank })
+  })
+  if (label.includes(q) && hits.length === 0) return category
+  return hits
+}
+
+export function marketGroupMatches(group: MarketSearchGroup, query: string): boolean {
+  return marketSearchHits(group, query).length > 0
 }

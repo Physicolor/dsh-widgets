@@ -10,7 +10,7 @@
  * `react/jsx-runtime` (which the tsconfig's `react-jsx` emits) is bundled,
  * because it in turn requires the same external `react`.
  *
- * Usage: npx tsdown --config tsdown.gallery.config.ts
+ * Usage: pnpm exec tsdown --config tsdown.gallery.config.ts
  */
 import type { UserConfig } from 'tsdown'
 
@@ -24,7 +24,7 @@ const galleryConfig: UserConfig = {
   dts: false,
   sourcemap: false,
   clean: false,
-  external: ['react'],
+  deps: { neverBundle: ['react'] },
   define: { 'process.env.NODE_ENV': JSON.stringify('development') },
   outputOptions: {
     entryFileNames: 'gallery.js',

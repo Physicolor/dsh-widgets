@@ -20,7 +20,7 @@
  */
 
 import * as React from 'react'
-import { curveToEasing, type AnimCurve } from '../runtime/prefs'
+import { curveToEasing, overshootCurve, type AnimCurve } from '../runtime/prefs'
 import { t } from '../i18n'
 
 /** One named curve in the preset row. */
@@ -66,6 +66,8 @@ const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v)
 
 /** The editor's field: a 1×1 plot with a draggable control point per corner. */
 export interface CurveEditorProps {
+  label: string
+  bounce?: number
   value: AnimCurve
   onChange: (next: AnimCurve) => void
 }
@@ -75,13 +77,17 @@ export interface CurveEditorProps {
  * @param props - see {@link CurveEditorProps}.
  * @returns the field (SVG) with both handles.
  */
-export function CurveEditor({ value, onChange }: CurveEditorProps): React.ReactElement {
+export function CurveEditor({ label, value, bounce = 0, onChange }: CurveEditorProps): React.ReactElement {
+  // The handles edit the stored curve. The preview uses the same effective
+  // timing as the drawer and cascade. Leave room above the field at 20%.
+  const effective = overshootCurve(value, bounce)
+  const offset = Math.max(0, Math.ceil(CURVE_SPAN * bounce) - CURVE_PAD + 6)
   const svgRef = React.useRef<SVGSVGElement | null>(null)
   /** Which handle the pointer currently owns (null = not dragging). */
   const dragRef = React.useRef<0 | 1 | null>(null)
   // Field → screen. Y is flipped so the plot reads like every easing editor.
   const px = (x: number): number => CURVE_PAD + x * CURVE_SPAN
-  const py = (y: number): number => CURVE_SIZE - CURVE_PAD - y * CURVE_SPAN
+  const py = (y: number): number => CURVE_SIZE - CURVE_PAD + offset - y * CURVE_SPAN
   /**
    * Pointer position in curve space.
    *
@@ -97,7 +103,7 @@ export function CurveEditor({ value, onChange }: CurveEditorProps): React.ReactE
     if (r.width <= 0 || r.height <= 0) return null
     const k = CURVE_SIZE / r.width
     const sx = (e.clientX - r.left) * k
-    const sy = (e.clientY - r.top) * k
+    const sy = (e.clientY - r.top) * k - offset
     return { x: clamp01((sx - CURVE_PAD) / CURVE_SPAN), y: clamp01(1 - (sy - CURVE_PAD) / CURVE_SPAN) }
   }
   const drag = (e: React.PointerEvent): void => {
@@ -140,28 +146,31 @@ export function CurveEditor({ value, onChange }: CurveEditorProps): React.ReactE
       cx: px(hx), cy: py(hy), r: 5,
       tabIndex: 0,
       role: 'button',
-      'aria-label': `${t('settings.animCurve.title')} ${which + 1} (${hx.toFixed(2)}, ${hy.toFixed(2)})`,
+      'aria-label': t('settings.animCurve.point', { curve: label, n: which + 1, x: hx.toFixed(2), y: hy.toFixed(2) }),
+      'aria-description': t('settings.animCurve.hint'),
       onPointerDown: grab(which),
       onKeyDown: nudge(which),
     })
-  const path = `M${px(0)},${py(0)} C${px(value.x1)},${py(value.y1)} ${px(value.x2)},${py(value.y2)} ${px(1)},${py(1)}`
+  const path = (c: AnimCurve): string => `M${px(0)},${py(0)} C${px(c.x1)},${py(c.y1)} ${px(c.x2)},${py(c.y2)} ${px(1)},${py(1)}`
   return React.createElement('svg', {
     ref: svgRef,
     className: 'dsx-curve-svg',
     width: CURVE_SIZE, height: CURVE_SIZE, viewBox: `0 0 ${CURVE_SIZE} ${CURVE_SIZE}`,
-    'aria-label': t('settings.animCurve.title'),
+    'aria-label': label, role: 'group',
     onPointerMove: drag,
     onPointerUp: release,
     onPointerCancel: release,
+    onLostPointerCapture: () => { dragRef.current = null },
   },
-    React.createElement('rect', { key: 'field', className: 'dsx-curve-field', x: CURVE_PAD, y: CURVE_PAD, width: CURVE_SPAN, height: CURVE_SPAN, rx: 8 }),
+    React.createElement('rect', { key: 'field', className: 'dsx-curve-field', x: CURVE_PAD, y: CURVE_PAD + offset, width: CURVE_SPAN, height: CURVE_SPAN, rx: 8 }),
     React.createElement('path', { key: 'diag', className: 'dsx-curve-diag', d: `M${px(0)},${py(0)} L${px(1)},${py(1)}` }),
     React.createElement('path', { key: 'arm1', className: 'dsx-curve-arm', d: `M${px(0)},${py(0)} L${px(value.x1)},${py(value.y1)}` }),
     React.createElement('path', { key: 'arm2', className: 'dsx-curve-arm', d: `M${px(1)},${py(1)} L${px(value.x2)},${py(value.y2)}` }),
-    React.createElement('path', { key: 'line', className: 'dsx-curve-line', d: path }),
+    bounce > 0 ? React.createElement('path', { key: 'base', className: 'dsx-curve-line', d: path(value), style: { opacity: .5, strokeDasharray: '4 4', strokeWidth: 1.5 } }) : null,
+    React.createElement('path', { key: 'line', className: 'dsx-curve-line', d: path(effective) }),
     // The replay dot: outer g = time (linear), inner g = progress (the curve).
     React.createElement('g', { key: 'dot', className: 'dsx-curve-dot-x' },
-      React.createElement('g', { className: 'dsx-curve-dot-y', style: { animationTimingFunction: curveToEasing(value) } },
+      React.createElement('g', { className: 'dsx-curve-dot-y', style: { animationTimingFunction: curveToEasing(effective) } },
         React.createElement('circle', { className: 'dsx-curve-dot', cx: px(0), cy: py(0), r: 4 }))),
     handle(0, value.x1, value.y1),
     handle(1, value.x2, value.y2),

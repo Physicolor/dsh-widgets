@@ -1,0 +1,16 @@
+{
+  "id": "steps-per-turn",
+  "order": 900,
+  "builtin": false,
+  "sizes": ["2x2"],
+  "locale": {
+    "zh": {
+      "widget.steps-per-turn.name": "平均步数",
+      "widget.steps-per-turn.desc": "当前会话平均每轮执行的步骤数"
+    },
+    "en": {
+      "widget.steps-per-turn.name": "Steps per turn",
+      "widget.steps-per-turn.desc": "Mean step count per turn in this conversation"
+    }
+  }
+}

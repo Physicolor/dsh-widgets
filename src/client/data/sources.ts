@@ -81,16 +81,15 @@ export function readsSchedule(prefs: Prefs): boolean {
 
 /** The installed instances this adapter serves (what the tick sees). */
 export function instancesFor(adapter: SourceAdapter, prefs: Prefs): string[] {
-  if (adapter.consumerSources !== undefined) {
-    const wanted = new Set(adapter.consumerSources)
+  // Explicit consumers extend the manifest-based rule. Otherwise an
+  // independent plugin declaring e.g. a shared feed would wait forever.
+  if (adapter.consumerSources || adapter.consumerWidgets) {
     return prefs.installed.filter((key) => {
-      const source = runtimeMeta[parseInstanceKey(key).widgetId]?.source
-      return source !== undefined && wanted.has(source)
+      const id = parseInstanceKey(key).widgetId
+      const source = runtimeMeta[id]?.source
+      return source === adapter.id || adapter.consumerWidgets?.includes(id) ||
+        (source !== undefined && adapter.consumerSources?.includes(source))
     })
-  }
-  if (adapter.consumerWidgets !== undefined) {
-    const wanted = new Set(adapter.consumerWidgets)
-    return prefs.installed.filter((key) => wanted.has(parseInstanceKey(key).widgetId))
   }
   return instancesForSource(adapter.id, prefs)
 }

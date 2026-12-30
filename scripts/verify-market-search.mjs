@@ -16,10 +16,11 @@
  * Run: node --experimental-strip-types scripts/verify-market-search.mjs
  *      (also `node scripts/gates.mjs --only G14`)
  */
-import { marketGroupMatches } from '../src/client/surfaces/market/search.ts'
+import { marketGroupMatches, marketSearchHits } from '../src/client/surfaces/market/search.ts'
 
-let failures = 0
+let failures = 0, checks = 0
 const check = (ok, name, detail = '') => {
+  checks++
   if (ok) {
     console.log(`PASS  ${name}`)
     return
@@ -60,8 +61,15 @@ check(marketGroupMatches(clock, 'GPU') === false, 'a match in another group does
 check(marketGroupMatches(blank, 'anything') === false, 'an empty group matches only on its label')
 check(marketGroupMatches(blank, '') === true, 'an empty group still shows under an empty query')
 
+const hit = (q) => marketSearchHits(system, q).map(h => h.group ? 'group' : system.members[h.index].id)
+check(hit(' GPU ').join() === 'sys-gpu', 'member search preserves the actual target')
+check(hit('显存').join() === 'sys-gpu', 'description opens the matching member')
+check(hit('ToKeNs').join() === 'tokens', 'id is case insensitive')
+check(hit('系统').join() === 'group' && hit('').join() === 'group', 'category and unfiltered rows stay grouped')
+check(hit('本').join() === 'counts,sys-gpu,tokens', 'all matching members are available')
+check(hit('unused-query').length === 0, 'no synthetic first match')
 if (failures > 0) {
   console.error(`\n[market-search] FAIL — ${failures} assertion(s)`)
   process.exit(1)
 }
-console.log('\n[market-search] PASS — 14 assertion(s)')
+console.log(`\n[market-search] PASS — ${checks} assertion(s)`)

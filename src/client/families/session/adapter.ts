@@ -1,7 +1,8 @@
 /**
  * The per-session fold source: the host's `/api/widgets-cache-turns?session=<id>`
- * route (see `host/session-cache.ts`). One call carries TWO whole-log folds: the
- * per-turn cache line (缓存趋势) and the landed compactions (上下文压缩).
+ * route (see `host/session-cache.ts`). One call carries THREE whole-log folds: the
+ * per-turn cache line (缓存趋势), the landed compactions (上下文压缩) and the settled
+ * tool calls (工具调用).
  *
  * WHY THE HOST AND NOT THE NODES (owner report, 2026-10-26): the client transcript
  * is paginated, so a fold over `useChat().legacy.nodes` only covers the pages the
@@ -24,8 +25,9 @@ import type { CacheTurns } from '../../lib/contract/types'
 export const cacheTurnsSource = defineSource({
   id: 'cache-turns',
   host: 'host/session-cache.ts',
-  // Both cards read this answer, and either one installed is enough to need it.
-  consumerWidgets: ['cache-trend', 'context'],
+  // Each reader can be the only card installed. Reuse one fold even if
+  // several readers need distinct tool counts or compaction totals.
+  consumerWidgets: ['cache-trend', 'context', 'tool', 'harness-board', 'task-timer'],
   // The line only changes when the session appends a request: a settle pull is
   // the real trigger, the timer is the backstop for a turn still running. The
   // compaction fold rides the same answer, so a fold that lands mid-turn is at

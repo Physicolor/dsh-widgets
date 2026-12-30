@@ -35,6 +35,7 @@ export const UNIT_SIZES: readonly WidgetSize[] = ['2x2', '2x4']
 /** The loading silhouettes a unit may declare (see SkeletonShape). */
 export const SKELETON_SHAPES: readonly string[] = ['text', 'rings', 'bars', 'line', 'heatmap', 'figures', 'quotas']
 
+const MANIFEST_KEYS = new Set(['id', 'order', 'group', 'builtin', 'defaultInstalled', 'sizes', 'locale', 'source', 'skeleton'])
 const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 /** The machine-readable half of a unit (what `manifest.json` holds for a built-in). */
@@ -43,6 +44,7 @@ export interface ExternalManifest {
   order?: number
   group?: string
   builtin?: boolean
+  defaultInstalled?: false
   sizes?: WidgetSize[]
   source?: string
   skeleton?: { shape: string; count?: number; rows?: number }
@@ -79,7 +81,16 @@ export function validateExternalUnit(unit: ExternalWidgetUnit, ctx: UnitValidati
   if (!ID_RE.test(id)) errors.push(`R1 manifest.id "${String(manifest.id)}" is not kebab-case`)
   if (widget.id !== id) errors.push(`R2 widget.id "${String(widget.id)}" !== manifest.id "${id}"`)
   if (id !== '' && ctx.isTaken(id)) errors.push(`R3 id "${id}" is already registered`)
-  if (manifest.builtin === true) errors.push('R4 a third-party unit must not declare builtin: true')
+  if ([manifest.builtin, widget.builtin].some(flag => flag !== undefined && flag !== false)) {
+    errors.push('R4 builtin must be false or omitted for external units')
+  }
+  if (manifest.defaultInstalled !== undefined && manifest.defaultInstalled !== false) errors.push('R4 external units require an explicit install')
+  for (const key of Object.keys(manifest)) if (!MANIFEST_KEYS.has(key)) errors.push(`R4 unknown manifest key "${key}"`)
+  for (const sizes of [manifest.sizes, widget.sizes]) {
+    if (sizes !== undefined && (!Array.isArray(sizes) || sizes.length === 0 || new Set(sizes).size !== sizes.length)) {
+      errors.push('R5 sizes must be a nonempty array of unique sizes')
+    }
+  }
 
   // Typed as the contract's own union, but the values are UNTRUSTED at runtime —
   // every one of them is range-checked by the loop below.
@@ -116,8 +127,13 @@ export function validateExternalUnit(unit: ExternalWidgetUnit, ctx: UnitValidati
 
   for (const loc of ['zh', 'en'] as const) {
     const dict = manifest.locale?.[loc]
+    for (const [k, v] of Object.entries(dict ?? {})) {
+      if (typeof v !== 'string' || (!k.startsWith(`widget.${id}.`) && !k.startsWith(`card.${id}.`) && k !== `group.${id}`)) {
+        errors.push(`R8 locale.${loc} must use this unit's own keys and string values: "${k}"`)
+      }
+    }
     for (const key of [`widget.${id}.name`, `widget.${id}.desc`]) {
-      if (dict === undefined || typeof dict[key] !== 'string' || dict[key] === '') {
+      if (typeof dict?.[key] !== 'string' || dict[key].trim() === '') {
         errors.push(`R8 locale.${loc} is missing "${key}" (the market reads it)`)
       }
     }

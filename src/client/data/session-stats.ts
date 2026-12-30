@@ -10,7 +10,7 @@
  * for a given input, which is what makes the numbers testable in isolation.
  */
 
-import { COMPACTION_HISTORY, TRAJECTORY_WINDOW, type CompactionSummary, type GoalInfo, type JobInfo, type ModelRoute, type ModelSelectionInfo, type PermissionInfo, type SubagentEntry, type ToolCallSummary, type TrajectoryBeat } from '../lib/contract/types'
+import { COMPACTION_HISTORY, TRAJECTORY_WINDOW, type CompactionSummary, type GoalInfo, type JobInfo, type ModelRoute, type ModelSelectionInfo, type PermissionInfo, type SessionToolFold, type SubagentEntry, type ToolCallSummary, type TrajectoryBeat } from '../lib/contract/types'
 
 /** Session stats shape collected by the dock collector. */
 export interface Stats {
@@ -389,6 +389,26 @@ export function normalizeCompactions(value: unknown): CompactionSummary | null {
       })
     : []
   return { count: Math.floor(v.count), reclaimed: finite(v.reclaimed), items: finite(v.items), recent: rows }
+}
+
+/**
+ * Normalize the host's whole-log tool fold (the `tools` field of the
+ * `/api/widgets-cache-turns` payload) — see `SessionToolFold`.
+ *
+ * Same wire discipline as {@link normalizeCompactions}: an older host predates
+ * the field and a route that fails mid-write can hand back anything, so every
+ * member is re-read and a payload without a usable `calls` count is `null` ("the
+ * host did not answer this") rather than a fabricated zero.
+ *
+ * @param value - the raw payload field (any).
+ * @returns the normalized fold, or null when there is nothing trustworthy.
+ */
+export function normalizeToolFold(value: unknown): SessionToolFold | null {
+  if (value === null || value === undefined || typeof value !== 'object') return null
+  const v = value as Record<string, unknown>
+  if (typeof v.calls !== 'number' || !Number.isFinite(v.calls) || v.calls < 0) return null
+  const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0)
+  return { calls: Math.floor(v.calls), tools: count(v.tools), failures: count(v.failures) }
 }
 
 /** How many TURNS the 缓存趋势 sparkline keeps (one point per conversation turn). */

@@ -24,6 +24,7 @@
  * Usage: node scripts/probe-geometry.cjs [--live-only] [--gallery-only] [--json]
  */
 const { ROOT, close, galleryPage, liveAvailable, liveContext, report, AUTHORITY, GALLERY_PAGE, browser } = require('./lib/probe-harness.cjs')
+const { barSweep } = require('./lib/bar-geometry.cjs')
 const { existsSync } = require('node:fs')
 const { dirname, join } = require('node:path')
 
@@ -128,24 +129,9 @@ const POSTURE_OK = [
   // (none yet — every shipped 2×4 is bottom-anchored or fills its tile)
 ]
 
-/**
- * Inner clipping that is the SOURCE's doing, not the card's (see `scanInnerFit`).
- *
- * Registered per widget id with a reason, like `DATA_TRUNCATION_OK`. The first entry
- * is a FINDING, not a design: the `figures` chart lays its row out with a fixed
- * gap and lets a two-label row exceed a narrow card, so 额度预测's synthetic twin in
- * the head-ladder fixture clips 11–15px at 150/190. It predates this task (the
- * fixture card is hand-written in `scripts/preview/gallery.mjs`) and no shipped
- * widget was caught by the same walk — reported to the owner rather than fixed here.
- */
-const INNER_FIT_OK = [
-  // The token BARS card's axis labels sit 3.5–8.4px into the card's bottom padding on
-  // two of its preview states. Pre-existing (found 2026-10-14 by this walk), visible
-  // in the gallery as labels closer to the card's edge than the rest of the rail —
-  // reported to the owner rather than fixed inside the timer task.
-  { variant: 'heatmap-bars', why: 'pre-existing: the bars chart\'s axis labels bleed 3.5–8.4px into the card\'s bottom padding (found 2026-10-14 by this walk; reported, not this task\'s scope)' },
-  { variant: 'clock', why: 'pre-existing: the digital clock\'s `09:36:42` reading is 4.1px wider than the card\'s content column at the 150px side (found 2026-10-14 by this walk; the fix is a 2px smaller figure — reported, not this task\'s scope)' },
-]
+// Both the digital clock and the end labels of the token bars are now
+// required to fit. Keep this separate from legitimate data truncations.
+const INNER_FIT_OK = []
 
 /** The registered exception for one inner-fit finding, if any. */
 const innerFitException = (b) => INNER_FIT_OK.find((e) => (e.variant === undefined || b.tag.startsWith(e.variant)) && (e.textIncludes === undefined || b.text.includes(e.textIncludes)))
@@ -441,6 +427,74 @@ async function judgeTimerLayout(page, r, label) {
   return rows
 }
 
+// A complete title can still be hidden behind an absolutely positioned
+// action. Check the text ink as well as scrollWidth, on the same fixture
+// page as the original scale sweep. Do not fire the real compact action.
+async function checkAccessoryTitles(page, r) {
+  const cases = await page.evaluate(async ({ context, gpu }) => {
+    const target = document.createElement('div')
+    document.body.append(target)
+    const renderer = ReactDOM.createRoot(target)
+    const tests = []
+    for (const lang of ['en', 'zh']) {
+      const t = key => context[lang]['card.context.' + key]
+      const label = gpu[lang]['widget.sys-gpu-line.name']
+      for (const size of [100, 110, 120, 130, 140, 150, 160, 190, 285]) {
+        const ring = { title: label, headAfter: { big: '14%' }, legend: '52°C · 2 GB', headRing: { ratio: .14, icon: 'performance', label: '14%' } }
+        tests.push({ lang, size, type: 'ring', out: ring })
+        tests.push({ lang, size, type: 'line', out: { ...ring, chart: { kind: 'line', line: { values: [0, 12, 38, 9], max: 100, labels: ['9:00', '9:20'] } } } })
+        for (const armed of [false, true]) {
+          const out = {
+            title: t('title'), corner: { id: 'test', label: t('compact'), armedLabel: t('confirm'), armed, pos: 'top' },
+            headAfter: armed ? { big: '99%' } : { small: t('waiting') },
+            legend: armed ? t('recent').replace('{ago}', '2m') : undefined,
+            bodyAnchor: 'bottom', chart: { kind: 'breakdown', breakdown: ['folds', 'reclaimed', 'items'].map(k => ({ label: t(k), value: '1' })) },
+          }
+          tests.push({ lang, size, type: armed ? 'armed' : 'waiting', out })
+        }
+      }
+    }
+    renderer.render(React.createElement('div', { className: 'h-wrap' }, tests.map(({ size, out }, i) =>
+      React.createElement(DSHGallery.CardBody, { key: i, unit: size, out, pinBox: true, squircle: true }))))
+    await document.fonts.ready
+    for (let k = 0; k < 6; k++) await new Promise(done => requestAnimationFrame(done))
+    const result = [...target.querySelectorAll('.dsx-stats-card')].map((el, i) => {
+      const { lang, size, type, out } = tests[i]
+      const title = el.querySelector('.dsx-stats-card-title')
+      const action = el.querySelector('.dsx-stats-card-corner')
+      const accessory = action || el.querySelector('svg circle')?.closest('svg')
+      if (!title || !accessory) return { lang, size, type, error: 'missing title or control' }
+      const rect = accessory.getBoundingClientRect()
+      const cross = b => Math.min(b.right, rect.right) - Math.max(b.left, rect.left) > .5 &&
+        Math.min(b.bottom, rect.bottom) - Math.max(b.top, rect.top) > .5
+      const text = document.createRange()
+      text.selectNodeContents(title)
+      const ink = text.getBoundingClientRect()
+      const clipped = ink.right > title.getBoundingClientRect().right + .5 || title.scrollWidth > title.clientWidth
+      const covered = []
+      if (action) {
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        while (walk.nextNode()) {
+          const node = walk.currentNode
+          if (!node.textContent.trim() || action.contains(node) || node.parentElement.closest('svg')) continue
+          text.selectNodeContents(node)
+          if ([...text.getClientRects()].some(cross)) covered.push(node.textContent)
+        }
+      }
+      const bad = title.textContent !== out.title || clipped || cross(ink) || covered.length || el.scrollHeight > el.clientHeight + 1
+      return { lang, size, type, title: title.textContent, titleWidth: +ink.width.toFixed(2), space: title.clientWidth,
+        clipped, covered, top: +(rect.top - el.getBoundingClientRect().top).toFixed(1), error: bad ? 'clipped or covered' : null }
+    })
+    renderer.unmount()
+    target.remove()
+    return result
+  }, { context: require('../src/widgets/context/manifest.json').locale, gpu: require('../src/widgets/sys-gpu-line/manifest.json').locale })
+  const failed = cases.filter(c => c.error)
+  r.check(cases.length === 72 && !failed.length, 'full titles clear rings and corner actions, zh/en (100–285 px)',
+    failed.length ? JSON.stringify(failed.slice(0, 3)) : cases.length)
+  return cases
+}
+
 /** The HEAD-LADDER FIXTURE page (synthetic render outputs at several card sides). */async function fixturePage() {
   const fixture = join(dirname(GALLERY_PAGE), 'head-fixture.html')
   if (!existsSync(fixture)) return null
@@ -458,8 +512,22 @@ async function judgeTimerLayout(page, r, label) {
   try {
     // ── PHASE 2 first: the gallery needs no GUI and never blocks the run. ──
     if (!LIVE_ONLY) {
-      const { page, consoleErrors } = await galleryPage()
+      // A cached gallery may predate the current render code by months.
+      const { page, consoleErrors } = await galleryPage({ rebuild: true })
       results.gallery = await judgePage(page, r, 'gallery (all widgets)')
+      const bars = await barSweep(page)
+      const widths = bars.filter(b => {
+        const target = b.count === 3 ? .55 : .72
+        // Seven bars in a wide tile use the thickness cap to avoid blocks.
+        const capped = b.key.startsWith('7-wide-')
+        return b.count !== Number(b.key.split('-')[0]) || b.uneven || b.outside || b.overlap ||
+          b.bar < 3.8 || b.gap < 1.4 || b.aspect > .47 ||
+          (capped ? b.fill < .48 || b.fill > .60 : Math.abs(b.fill - target) > .01)
+      })
+      const heights = bars.filter(b=>b.error > .1)
+      results.bars = {cases:bars.length, widths, heights}
+      r.check(widths.length === 0, 'responsive bars: even pitch, readable spacing and labels', widths.length ? JSON.stringify(widths.slice(0,2)) : bars.length)
+      r.check(heights.length === 0, 'bar height uses the plot above the label row', heights.length ? JSON.stringify(heights.slice(0,2)) : bars.length)
       r.check(consoleErrors.length === 0, 'gallery page errors', consoleErrors.slice(0, 2).join(' | ') || 'none')
       await page.close()
 
@@ -471,6 +539,7 @@ async function judgeTimerLayout(page, r, label) {
         // The same walk, on the page that renders every body shape at 150/190/285 —
         // the scale sweep a 150px-only gallery could never do.
         await judgeInnerFit(fixture, r, 'fixture (150/190/285)')
+        results.accessoryTitles = await checkAccessoryTitles(fixture, r)
         await fixture.close()
       }
     }

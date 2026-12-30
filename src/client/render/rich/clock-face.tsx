@@ -180,8 +180,8 @@ function analog(r: ReturnType<typeof readClock>, label: string | undefined, show
  *  mark onto its own column, where it wrapped to one character per line and was
  *  clipped (measured on the gallery page, 2026-10-14). The am/pm word therefore
  *  belongs to the `dateLine` the WIDGET composes, and the figure is sized to fit:
- *  32px with seconds (≈110px), 46px without (≈105px) — the extra room over the
- *  first cut comes from the card having no title row (see BOX above). */
+ *  The gallery's tabular HH:MM:SS takes 134px at 32px, but the bordered
+ *  150px card only has 124px inside its padding. Round down at small sizes. */
 function digital(r: ReturnType<typeof readClock>, clock: ClockRich, scale: number, box: number): React.ReactElement {
   const h24 = clock.h24 !== false
   const showSeconds = clock.seconds !== false
@@ -192,7 +192,7 @@ function digital(r: ReturnType<typeof readClock>, clock: ClockRich, scale: numbe
   },
     React.createElement('span', {
       style: {
-        fontSize: `${Math.round((showSeconds ? 32 : 46) * scale)}px`,
+        fontSize: `${Math.floor((showSeconds ? 29 : 45) * scale)}px`,
         fontWeight: 600,
         lineHeight: 1,
         letterSpacing: '-0.01em',

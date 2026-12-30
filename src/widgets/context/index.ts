@@ -31,6 +31,8 @@ function contextRender(
   // has folded nothing, so "no reading yet" and "nothing to read" are the same
   // state here (unlike a count that is genuinely 0 after a fold).
   const folded = c !== null && c.count > 0
+  // A valid count can outlive a missing or truncated recent-events list.
+  const recent = folded && c.recent?.[0] ? new Date(c.recent[0].at) : null
   const dash = { value: '—', tone: 'muted' as const }
   const rows = [
     { label: t('card.context.folds'), value: c === null ? '0' : String(c.count) },
@@ -46,7 +48,7 @@ function contextRender(
     // three rows on the card's floor so the leftover height lands between the
     // caption and the rows instead of under them.
     headAfter: pct == null ? { small: t('card.context.waiting') } : { big: `${pct}%` },
-    ...(folded ? { legend: t('card.context.recent', { ago: fmtAgo(new Date(c.recent[0]!.at).toISOString()) }) } : {}),
+    ...(recent && Number.isFinite(recent.getTime()) ? { legend: t('card.context.recent', { ago: fmtAgo(recent.toISOString()) }) } : {}),
     bodyAnchor: 'bottom',
     chart: { kind: 'breakdown', breakdown: rows },
     corner: { id: 'contextCompact', label: t('card.context.compact'), armedLabel: t('card.context.confirm'), armed, pos: 'top' },

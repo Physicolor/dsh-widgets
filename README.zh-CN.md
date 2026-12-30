@@ -15,7 +15,7 @@ description: "右侧实时组件栏：会话、机器、额度与成本，一眼
 </p>
 
 <p align="center">
-  61 张卡：会话 · 上下文 · 后台任务 · 这台机器 · 额度与花费 · 峰谷定价<br>
+  62 种组件 · 会话 · 上下文 · 后台任务 · 这台机器 · 额度与花费 · 峰谷定价<br>
   每张独立安装、2×2 / 2×4 调尺寸、按实例调阈值、不看就关；指针划过有 macOS 坞站式放大波峰。
 </p>
 
@@ -25,7 +25,7 @@ description: "右侧实时组件栏：会话、机器、额度与成本，一眼
   <img src="https://img.shields.io/npm/dt/dsh-widgets?style=flat&label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&color=4D6BFE" alt="累计下载">
   <a href="https://github.com/Physicolor/dsh-widgets/stargazers"><img src="https://img.shields.io/github/stars/Physicolor/dsh-widgets?style=flat&label=%E2%98%85&color=08C" alt="GitHub stars"></a>
   <img src="https://img.shields.io/badge/license-MIT-2EA44F?style=flat" alt="MIT License">
-  <img src="https://img.shields.io/badge/DSH%200.1.x%20%2F%200.2.x-4493F8?style=flat-square" alt="支持 DeepSeek Harness 0.1.x 与 0.2.x">
+  <img src="https://img.shields.io/badge/DSH%200.1.x%20%2F%200.2.x%20%2F%200.3.x-4493F8?style=flat-square" alt="源码适配 DeepSeek Harness 0.1.x、0.2.x 和 0.3.x">
 </p>
 
 <p align="center">
@@ -39,20 +39,16 @@ description: "右侧实时组件栏：会话、机器、额度与成本，一眼
   <sub>装好之后的样子（左边的静帧点开是动效：<a href="docs/screenshots/rail-demo.gif">rail-demo.gif</a>，3.8 MB）· 以及安装、调尺寸、关掉每一张卡的组件市场。</sub>
 </p>
 
-**安装（30 秒）**：把下面两行整段复制给你的 DSH agent，或者自己在终端跑：
+**先核对 Harness 和插件版本。** npm 上的 `dsh-widgets@1.9.3` 只声明支持 Harness 0.1 和 0.2。使用 Harness 0.3 时，请选用明确支持 0.3 的发行版，或按[本地安装](#安装)使用本仓库构建的包。不要跳过宿主兼容性检查。
 
 ```sh
-# `web` 是 `dsh web` 的默认 profile 名；你自己的 profile 名 = $DSH_HOME/profiles/ 下的目录名
+# web 是 dsh web 的默认配置。其他配置请替换为对应名称。
 dsh plugin --profile web add dsh-widgets
-# 装完重启 dsh web，浏览器硬刷新一次（Ctrl+Shift+R）
 ```
 
-> 不会用命令也没关系——跟你的 DSH 说一句「**装上 dsh-widgets 插件，重启 web 之后告诉我**」就行；装完点会话头部的 **组件** 图标，栏就出来了。
+重启对应的 Harness 服务并刷新客户端。点会话头部的 **组件** 展开侧栏，在 **设置 → 组件** 中添加、排序和调整尺寸。0.3 的会话摘要与组件分别开关，空间足够时摘要在上、组件在下。
 
-支持 DeepSeek Harness `0.1.0-rc.6+`（0.1.x）与 `0.2.0-rc.1+`（0.2.x）。组件栏挂在会话头部的
-**组件** 图标后面；在 设置 → **组件** 里安装、排序与调整尺寸。
-
-**你得到的**：61 张卡，装的、摆的、调的都随你——
+**源码包含 62 种组件。** 可以分别安装、摆放和配置。
 
 - **实时会话**——轮次·步数、上下文水位与压缩、token 与缓存命中率、LLM 时长、首 token 延迟、工具调用、后台任务与子代理；
 - **钱与额度**——OpenCode Go 的滚动 / 周 / 月窗口；Command Code 的 5 小时 / 周 / 月限额，点一下即在整个 Key 池之间切换，外加余额、月末外推与今日推荐；
@@ -70,7 +66,9 @@ DeepSeek-Harness Widgets 会在 DeepSeek Harness 会话页的右侧放上一条*
 
 ## 官网 / Showcase
 
-项目官网位于 [`website/`](website/)，线上地址 **https://physicolor.github.io/dsh-widgets/**，是一座**设计系统站点**：讲 dsh-widgets 是什么、为什么存在、全部 61 个真实组件，以及 **DSH Widget Design Grammar**（直接取自 `src/client/index.ts` 的真实单位/间距/放大公式，并带一条交互式组件栏跑插件自己的放大曲线与右对齐回流）、**Widget Anatomy**（一张真实卡片放大 ×2，每一处内边距、间距与内缩都从 DOM 实测标注）、**DSH Visual Audit**（13 条明示规则对全部 61 个组件按真实 `getBoundingClientRect` 测量打分——规则驱动，不是模型打分）、部件单元化架构、生产 Workflow，以及「需求表 → Widget Specification」生成器。站点为纯 HTML/CSS/JS，无构建步骤，所有路径都是相对路径（适配项目 Pages 的 base path）。`node website/verify.mjs` 自校验（静态 + SEO + Edge 无头浏览器检查，共 88 项）；组件表、静态画廊 markup 与 JSON-LD `ItemList` 由 `node website/gen-site.mjs` 从各 manifest 生成（`--check` 在漂移时报错）；`node website/gen-og.mjs` 重新生成社交分享图。部署方式见 `website/README.md`。
+在 [GitHub Pages](https://physicolor.github.io/dsh-widgets/) 可以预览组件和填写需求表。生成的内容是设计说明，安装插件仍需通过 Harness。展示页的版本和组件清单可能滞后，当前以本仓库和 [npm 包](https://www.npmjs.com/package/dsh-widgets) 为准。
+
+开发者可以从[独立插件示例](examples/steps-per-turn/)和[接入指南](docs/workflow/10-third-party-units.md)开始。站点源码和部署步骤见 [website/README.md](website/README.md)。
 
 ---
 
@@ -94,22 +92,20 @@ DeepSeek-Harness Widgets 会在 DeepSeek Harness 会话页的右侧放上一条*
 
 ### 连续波峰悬浮放大
 
-macOS Dock 式悬浮放大，两种跟随模式（在 **设置 → 组件 → 外观与布局 → 悬浮放大 → 连续跟随放大** 中切换）：
+在 **设置 → 组件 → 外观与布局 → 悬浮放大** 里切换「连续跟随放大」，可按 5% 的步长把峰值调到 1.0–1.4 倍。
 
-- **无极变化（连续跟随）**：真正无极——每张卡片的缩放由它自身到指针的连续欧氏距离决定，指针任意移动，波峰都在卡片之间平滑滑动。它每一帧都落位到稳态的右对齐几何（`transition: none`），因此卡片右缘在移动过程中也始终与组件栏齐平，不会出现宽度/右缘失步。
-- **离散（默认）**：复用同一套连续几何，只把指针吸附到量化格点（行/列中心 + 相邻中点：Y 方向 2·行数−1 个点、X 方向 2·列数−1 个点），波峰在格点之间滑动同样由那条弹簧驱动。
+- **连续跟随**按指针到各张卡片的距离计算波峰。当前卡片的边缘立即亮起，附近卡片逐渐抬起。进入时弹簧响应参数为 68 毫秒，移出时为 200 毫秒。参数描述曲线形状，实际呈现时间还与设备负载有关。
+- **分档跟随**是默认模式。指针吸附到行列中心和相邻中点，停留在同一档内可省去多余的计算。系统启用减少动态效果后，省去弹簧和组件区的上下平移。
 
-波动的进度是**一条每帧写入的弹簧**：`displayed = 1 + (target − 1) · p`。`target` 是指针的实时几何，`p` 在静息（`0`）与激活（`1`）之间按 Apple 参数化曲线取值（`response 200ms`、`bounce 0.1`——约 250ms 收敛、约 0.15% 过冲 ≈0.4px）。两者都连续，因此进入、跟随、离开在两个方向上都是**一条不中断的位移**；指针继续移动只会改变 `target`，永远不会让曲线重来（此前两种写法——朴素的 CSS transition、以及冻结目标——都正是败在这里，现已全部删除）。离开用同一公式反着跑，`prefers-reduced-motion` 下一帧到位。
+鼠标在卡片间滑动时，浮层只更新位置与缩放，正文宽度保持不变。宽卡仍按两列占位。滚轮在组件区内按整行滚动。连续跟随模式会在空闲时分批准备当前可见卡片的放大图层。
 
-两种模式下，放大后的 deck 都由固定悬浮层绘制在组件栏滚动裁剪盒**之外**，因此向左放大不会被裁剪，而静息时的组件栏宽度（以及对话列距离）始终不变。缩放保持正方形卡片与恒定间距；放大倍数可在设置中调节（`1.0–1.4`）。
+### 与 Harness 同时使用
 
-进出悬浮是**一次连续位移**，不是两层叠图的交叉淡入：悬浮层在静息时与真实卡片逐像素重合，因此切换发生在几何完全一致的瞬间（不可见），随后约 250ms 内把每张卡片的 top/right/width/height 与缩放一起、按同一条弹簧写入波动位置；离开时反向走回静息位置后才交换回来。被悬浮的那张卡在放大层里也保留品牌蓝描边。
+官方摘要和组件各有一个开关。两者同时打开时，摘要在上，组件在下。收起摘要时，组件会在摘要淡出过程中平滑上移。官方摘要保留原有的滑动和淡入淡出动画。
 
-进入剩下的成本是**合成层**成本、不是重绘成本，修法是一个常驻提示：放大层的 15 个槽位（以及底部那颗**设置**齿轮）**始终**带 `will-change: transform`，合成层在指针到达之前就已存在——把提示挂在 hover 上实测：自然进入的首帧是 63ms 的层提升 + 栅格化帧；改成常驻后同一进入是 16ms、零掉帧。过去在组件栏空闲时把放大层翻出来 64ms 的「栅格预热」已**删除**：它几乎从不与真实悬浮重合，而常驻提示一到位，那次卡顿就再没复现。
+**设置 → 组件 → 外观与布局 → 与宿主界面 → 优化长对话排版** 默认开启。只在匹配已验证的 Harness 正文样式时，插件才会在当前页面调整部分选择器，并允许浏览器跳过远离视口的历史消息绘制。遇到排版冲突可以关掉这个选项，原有规则会在当前页面恢复。插件不会改写宿主安装文件或对话记录。
 
-组件栏与放大层由**同一个父级统一接管指针**（两者是必须的兄弟节点：放大层要逃出组件栏的滚动裁剪盒），而且这个指针面是**几何连续**的：波动激活时放大层自身可命中、并把命中盒按「卡片向左越出的最大量」向左扩宽（左内边距同步补偿，卡片不动），所以卡片之间、卡片与间隙之间、以及放大卡片越出组件栏左缘的那一条都不会掉出指针面——否则间隙的命中会落到后面的对话上，导致「悬浮到间隙就取消悬浮」和「在边缘来回移动时反复放大缩小」。指针真正离开时才结束波动（离开判定还带 6px 容差防抖）。**在放大卡片上滚动滚轮依然滚动组件栏**（放大层在滚动容器之外，滚轮被接管为整行挡位滚动并阻止穿透到后面的对话）。
-
-放大层是**挂到 `<body>` 上的**（2026-10-01）：它要压过 `shell.overlay`（z-index 20，harness-ui-harmonizer 的居中卡片外框就在这一层），而组件栏所在的 composer seat 只有 7 —— 同一个堆叠上下文里再高的 z-index 也越不过去。挂到 body 之后放大层以 `z-index: 26` 参与根上下文的排序：在官方右侧面板（10）、shell overlay（20）之上，在设置面板（30）之下。随之而来的三件事都处理了：指针焦点改由 window 级 `mousemove` 驱动（放大层已经不在那个 wrapper 子树里了，否则指针落在放大卡片上时波动会僵住）、滚轮监听同时挂在放大层上（它激活时自己的盒子盖住整条组件栏，滚轮会打到它而不是组件栏）、以及「设置」格子的显示类同时挂在放大层上（它的镜像按钮也在 body 下）。
+详见[性能复测与兼容边界](docs/FIX-2026-12-26-motion.md)。
 
 ### 加载骨架
 
@@ -188,6 +184,7 @@ macOS Dock 式悬浮放大，两种跟随模式（在 **设置 → 组件 → �
 | 首 token 平均 | 平均 TTFT |
 | 速率 | 解码吞吐（tok/s） |
 | 缓存命中 | 输入缓存命中比例 |
+| 缓存趋势 | 按会话轮次查看缓存命中率及整体水平 |
 | Tokens | 输入 / 输出 token 计数 |
 | 会话概览（2×4） | 把上面那排统计拆出来的会话数字并成**一张** 2×4：默认 **轮次 / LLM / 工具 / 速率**，**最多 10 个**，在组件配置里勾选与排序（`metrics` 字段：名称在左 · 开关在右 · **直接拖整行**排序，没有把手；插入指示用的是产品自己那套蓝色箭头横线）。每行最多 5 个，超过折成两行（6→3+3、8→4+4、10→5+5）。可选 12 个数字（轮次、步数、LLM、工具、TTFT、速率、缓存、输入、输出、上下文、进行、待办）走的是与单卡**同一套格式化函数**，同一个数字不会因为看哪张卡而变义；一行挤到 5 个时带不下的单位会自动退回纯数字。两个数字之间的间距就是卡片自身的内边距，与「系统监控」的环图同一套规则。2×2 单卡的大数字是 20px，看板数字是 13px——看板用来扫一排，单卡用来看一个，两者并存 |
 | 上下文水位 | 系统 / 工具 / 消息三段占比条 + 明细；支持 2×2 与 2×4 |
@@ -292,12 +289,18 @@ Command Code provider 的「账户轮换」卡片可以把多个订阅挂在一�
 ## 安装
 
 ```sh
-# 通过 npm（插件市场）
+# 选择一种来源安装。先核对对应版本支持你的 Harness。
 dsh plugin --profile web add dsh-widgets
 
-# 本地开发（link 方式）
-dsh plugin --profile web add link:D:/dsh-home/plugins/dsh-widgets
+# 或从源码构建。以下命令在仓库根目录运行。
+pnpm install --frozen-lockfile
+pnpm run build
+npm pack
+# 把路径改成上一步生成的包的实际路径。
+dsh plugin --profile web add ./dsh-widgets-1.9.6.tgz
 ```
+
+本地开发也可以用 `dsh plugin --profile web add link:<仓库绝对路径>` 链接已经构建的目录。替换路径后再运行。链接会直接使用该目录的构建结果。
 
 安装后**硬刷新浏览器**（Ctrl+Shift+R），在会话页头部点击「组件」图标即可展开组件栏。OpenCode Go 部件需先在 Models 设置中配置 `OPENCODE_GO_API_KEY`。
 
@@ -312,14 +315,14 @@ pnpm check:registry  # 仅注册表发现守卫
 node scripts/validate-widget-unit.mjs [dir]   # 部件单元契约校验器（Worker 自检 / 评审）
 ```
 
-> **本仓库类型检查是干净的**，所以 `pnpm check` 是硬门；`node scripts/gates.mjs` 跑全部离线闸门（G1–G14），不需要浏览器、不需要网络、不需要起服务，每条证明什么写在闸门清单里。哪里实现什么，看 [`docs/architecture/CODE_MAP.md`](docs/architecture/CODE_MAP.md)；每一步用什么证明「没改行为」，看 [`docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md`](docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md)。
+> **本仓库类型检查是干净的**，所以 `pnpm check` 是硬门；`node scripts/gates.mjs` 跑全部离线闸门（查看 `pnpm test:list`），不需要浏览器、不需要网络、不需要起服务，每条证明什么写在闸门清单里。哪里实现什么，看 [`docs/architecture/CODE_MAP.md`](docs/architecture/CODE_MAP.md)；每一步用什么证明「没改行为」，看 [`docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md`](docs/architecture/ARCHITECTURE_REFACTOR_REPORT.md)。
 
 - `peerDependencies`：`@deepseek-ai/cordis`、`@deepseek-ai/dsh-client-ui-slots`（由 DSH web profile 提供；`@deepseek-ai/dsh-client-runtime` 已在 DSH 0.1.5 退役）；
 - `cordis.patch.yml` 插入一行 `widgets`；host 半与浏览器半分别由 loader 与 client-modules 加载。
 
 ## 兼容性
 
-- DeepSeek Harness `0.1.0-rc.6` 起的 `0.1.x`，以及 `0.2.0-rc.1` 起的 `0.2.x`——浏览器与桌面端都可用；
+- 兼容声明覆盖从 `0.1.0-rc.6`、`0.2.0-rc.1`、`0.3.0-rc.1` 起的系列，以及从 `0.4.0-rc.2` / `0.4.1-alpha.1` 起的 0.4 预发布范围。隔离真实宿主回归目标为 `0.3.0-rc.3`、`0.4.0-rc.2`、`0.4.1-alpha.1`；长对话 CSS 优化仅在已核验样式指纹启用，0.4 未知样式保持原生。
 - 通过 `conversation.input.overlay` / `conversation.session.header.utilities` / `conversation.composer.dock` / `settings.section` 接入；
 - 与 `dsh-better-sidebar` 的右栏显式协调：组件栏读取官方右栏列（旧版 better-sidebar 的 `--dsh-sidebar-width` 保留为回退），页头胶囊注册在 `order: 5`，因此 bundle 重载不会让两个开关互换位置；卸载后无残留。
 
@@ -327,9 +330,16 @@ node scripts/validate-widget-unit.mjs [dir]   # 部件单元契约校验器（Wo
 
 每个版本的逐条记录——连同每条改动背后的实测数据——都在 **[`CHANGELOG.md`](CHANGELOG.md)**（[中文](CHANGELOG.zh-CN.md)）；每个版本同时以 [GitHub Release](https://github.com/Physicolor/dsh-widgets/releases) 发布，锚定到实际发布它的那个 commit。原始证据（CDP 探针、截图、JSON 回执、逐事件的修复记录）在 [`docs/`](docs/) 下。本 README 只保留当前版本的速览。
 
-### 本次更新 — v1.9.3
+### v1.9.6
 
-**两张卡片改读整段会话日志。** 「上下文压缩」的 压缩次数 过去只折算客户端已加载的那一页（`PAGE_MESSAGES = 50`），于是 `session-d5d370f4` 明明压缩过两次、dsh-context 读到的也是 2，卡片却印 0——两个检查点都在已加载尾页之前。现在宿主在会话存储的全量日志上折算（`/api/widgets-cache-turns` 的 `compactions`），与缓存趋势卡共用同一次应答，只装压缩卡也会拉取。同时修好「额度预测」的 今日用量：2026-11-18 起 Command Code 的流量都记在号池 provider 下（`magpie` + 模型 `commandcode/…`），原来的 `provider=commandcode` 作用域一无所获，数字就冻住了；新的 `family=commandcode` 口径把直连路由与号池路由合成一个套餐来算（当天实测 217.1M tokens，精确 provider 口径当天无行）。同一版还包括：
+- 整合未发布的 1.9.4/1.9.5 改动；完善会话摘要与组件栏联动、悬浮波动、图表缩放、全日志统计。
+- 新增 0.4 预发布兼容范围与键值聊天数据适配，恢复用量、对话轨迹和工具统计，修复反复渲染。独立用量只统计实测已提交步骤，不冒充账单。
+- 日程变化从 Remote 根事件刷新，已暂停、结束任务不算临近日程。
+- 隔离打包回归覆盖 240 轮、153 个真实本地流式片段、精确计数及反复重载；未知样式版本保持原生。
+
+### 上一版本 v1.9.3
+
+**两张卡片改读整段会话日志。** 「上下文压缩」的 压缩次数 过去只折算客户端已加载的那一页（`PAGE_MESSAGES = 50`），于是 `recorded-session` 明明压缩过两次、dsh-context 读到的也是 2，卡片却印 0——两个检查点都在已加载尾页之前。现在宿主在会话存储的全量日志上折算（`/api/widgets-cache-turns` 的 `compactions`），与缓存趋势卡共用同一次应答，只装压缩卡也会拉取。同时修好「额度预测」的 今日用量：2026-11-18 起 Command Code 的流量都记在号池 provider 下（`magpie` + 模型 `commandcode/…`），原来的 `provider=commandcode` 作用域一无所获，数字就冻住了；新的 `family=commandcode` 口径把直连路由与号池路由合成一个套餐来算（当天实测 217.1M tokens，精确 provider 口径当天无行）。同一版还包括：
 
 - **组件市场在内容高度宿主里给了 360px 下限**（v1.9.2）：DS Bot 的设置页里不再塌成 0px；
 - **组件栏重新锚回窗口**（v1.9.1）：抽屉 portal 到 `<body>` 上的宿主，组件栏与置顶摘要回到右栏（`scripts/verify-rail-anchor.cjs`，10/10）；
@@ -351,7 +361,7 @@ node scripts/validate-widget-unit.mjs [dir]   # 部件单元契约校验器（Wo
 - **峰谷定价的节假日表，每年一次**：法定假期区间放在 `src/widgets/peak-pricing/holidays.ts`，逐条抄自国务院办公厅的年度通知（2026 年 = 国办发明电〔2025〕7号）。下一年的安排通常在前一年 11 月公布——届时补上区间并扩展 `HOLIDAY_YEARS` 即可；在此之前卡片退回「工作日 + 周末」判断、在悬停提示里说明这一点，并可用卡片级的**额外低谷日**字段补齐。同一张卡上仍待做的：工作日集合自定义（时段与时区已经可改）；
 - **实用工具部件**：一键压缩（需要 DSH 官方 compaction 能力）等；
 - **外部集成**：飞书 / 微信推送与交互，密钥严格走 DSH credentials；
-- **部件市场**：开放第三方部件注册机制，让社区部件像插件一样入驻——单元 + 发现架构（v1.3.0）就是载体；未来的 `widgets-market` bundle 可以同样地把单元放进 `src/widgets/`；
+- **组件市场** 已可从独立插件注册组件。下一步需要设计来源标识、评审和更新流程。
 - **更多语言**：字典层每个 key 都已有 zh/en——加 `ja`/`ko` 等纯属字典扩展；
 - **跨设备同步**（可选）：今天每台 DSH 服务各存一份 `dsh-widgets-state.json`——云/账号同步层可以让多台机器共享一份配置，但「本地优先、设备独立」是刻意保留的默认行为。
 

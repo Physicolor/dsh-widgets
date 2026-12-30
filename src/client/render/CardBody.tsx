@@ -340,6 +340,33 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
    * in BOTH surfaces and can never ship silently again.
    */
   const cardRef = React.useRef<HTMLDivElement | null>(null)
+
+  // A short heading shares the first row with the accessory. For a long
+  // translation, reserve the full first line and move only the accessory
+  // below it. scrollWidth is unscaled even on the magnified surface. This
+  // read is keyed to the heading and width, never to the moving pointer,
+  // streaming values, arm state or zoom. No layout probes on plain cards.
+  const topAction = out.corner !== undefined && out.corner.pos !== 'bottom'
+  const actionSize = Math.round(42 * scale)
+  const titleReserve = out.headRing ? Math.round(52 * scale) + 8 : topAction ? actionSize + 4 : 0
+  const titleRoom = boxW - innerPad * 2 - 2 - titleReserve
+  const label = React.useRef<HTMLSpanElement | null>(null)
+  const [wide, setWide] = React.useState<{ key: string; spacing: number } | null>(null)
+  const headingKey = titleReserve && !out.skeleton ? `${titleRoom}/${titleReserve}/${titlePx}/${out.title}` : ''
+  const ownLine = wide !== null && wide.key === headingKey
+  React.useLayoutEffect(() => {
+    const node = label.current
+    if (!node || !headingKey || ownLine) return
+    const natural = node.scrollWidth
+    if (natural <= titleRoom) return
+    // Some fallback fonts run a few pixels wider than the entire first
+    // line. Preserve the font size and tighten only the missing advance.
+    const excess = Math.max(0, natural - (titleRoom + titleReserve) + 0.5)
+    const spacing = Math.min(titlePx * 0.05, excess / Math.max(1, out.title.length - 1))
+    setWide({ key: headingKey, spacing })
+  }, [headingKey, ownLine, titleRoom, titleReserve, titlePx, out.title])
+  const dropAction = topAction && ownLine
+  const dropRing = out.headRing !== undefined && ownLine
   /**
    * The guard result of the LAST run, so the attribute is only touched on a FLIP.
    *
@@ -387,7 +414,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
    * largest remaining own cost of the gesture (41.2ms of the paired V8 CPU
    * profile's sampled CPU) and is left exact on purpose.
    */
-  const overflowKey = React.useRef<{ out: WidgetRenderOut; unit: number; boxW: number; pinBox: boolean; pinnedByChart: boolean; motion: boolean } | null>(null)
+  const overflowKey = React.useRef<{ out: WidgetRenderOut; unit: number; boxW: number; pinBox: boolean; pinnedByChart: boolean; motion: boolean; ownLine: boolean } | null>(null)
   React.useLayoutEffect(() => {
     const el = cardRef.current
     if (el === null) return
@@ -405,9 +432,10 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
       prev.boxW === boxW &&
       prev.pinBox === (pinBox === true) &&
       prev.pinnedByChart === pinnedByChart &&
+      prev.ownLine === ownLine &&
       prev.motion === motion
     ) return
-    overflowKey.current = { out, unit, boxW, pinBox: pinBox === true, pinnedByChart, motion }
+    overflowKey.current = { out, unit, boxW, pinBox: pinBox === true, pinnedByChart, motion, ownLine }
     if (motion) return
     // A card whose HEIGHT is already pinned by its own style (every chart card, and
     // every preview tile) can only ever fail the guard by CLIPPING, so the check is
@@ -464,9 +492,13 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
   const FIGURE_GAP = Math.round(HEAD_GAP_PX * scale)
   const CAPTION_GAP = Math.round(2 * scale)
   const titleEl = React.createElement('span', {
-    key: 'tt',
+    key: 'tt', ref: titleReserve > 0 ? label : undefined,
     className: 'dsx-stats-card-title',
-    style: { fontSize: `${titlePx}px`, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+    style: {
+      fontSize: `${titlePx}px`, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      ...(ownLine && wide.spacing > 0 ? { letterSpacing: `${-wide.spacing}px` } : {}),
+      ...(dropRing ? { width: 'max-content', maxWidth: `${titleRoom + titleReserve}px` } : {}),
+    },
   }, out.title)
   const figureEl = (text: string, key: string): React.ReactElement => React.createElement('span', {
     key,
@@ -577,6 +609,9 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
   }, React.createElement('span', {
     style: { display: 'flex', transform: `scale(${(chevronPx / 18).toFixed(3)})`, transformOrigin: 'left center' },
   }, ChevronLeftIcon()))
+  const placeRing = (ring: React.ReactElement) => dropRing
+    ? React.createElement('div', { style: { flex: 'none', marginTop: `${titleLine + FIGURE_GAP}px` } }, ring)
+    : ring
   const headFlex = accessoryHead
     ? React.createElement('div', {
         key: 't',
@@ -584,7 +619,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
         // readings); a bare ICON is a corner mark, so it aligns to the TOP and must
         // start where the title starts — centred, it floated ~17px down from the
         // corner and read as a gap above it (the owner's note, 2026-09-29).
-        style: { display: 'flex', alignItems: headRing !== undefined ? 'center' : 'flex-start', justifyContent: 'space-between', gap: 8, minWidth: 0 },
+        style: { display: 'flex', alignItems: headRing !== undefined && !dropRing ? 'center' : 'flex-start', justifyContent: 'space-between', gap: 8, minWidth: 0 },
       },
         React.createElement('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
           titleEl,
@@ -592,7 +627,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
           captionRung(ringHead),
         ),
         headRing !== undefined
-          ? React.createElement(Donut, {
+          ? placeRing(React.createElement(Donut, {
               // 52px at the 150px side (the body ring is 44px) — the owner asked for a
               // bigger circle, and the tile has the room once the figure sits left.
               // `inset` keeps the thicker stroke inside the box: r + stroke/2 ≤ radius.
@@ -615,7 +650,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
                     // painted in the ring's own tone, so "green = good" reads twice.
                     style: { display: 'flex', color: CHART_TONES[headRing.tone ?? 'primary'] ?? CHART_TONES.primary, transform: `scale(${((20 * scale) / 16).toFixed(3)})` },
                   }, HEAD_RING_ICONS[headRing.icon] ?? null),
-            })
+            }))
           // The bare accessory: one glyph, no arc — an identity, not a dial. 30px and
           // top-right aligned: it is a corner MARK, so it reads at the same visual
           // weight as the 20px figure it sits above, and it starts on the title's own
@@ -710,6 +745,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
       // underneath (measured 2026-09-20 on the live 额度管理 card).
       alignItems: haLines.length > 0 ? 'center' : out.headAfter.smallAlign === 'bottom' ? 'flex-end' : 'baseline',
       gap: HEAD_GAP_PX,
+      ...(dropAction ? { paddingRight: `${titleReserve}px` } : {}),
       // DOCKED (`headAfter.dock`): out of the head's flow, on the card's floor at
       // its left content edge — the figure waits there until a chart can carry it.
       ...(docked
@@ -726,7 +762,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
         // single turn's rate IS the overall rate, so the comparison is not yet
         // meaningful — but the moment it becomes readable the figure beside it must
         // not shift, so the slot is reserved rather than omitted.
-        : out.headAfter.small != null ? captionEl(out.headAfter.small, 'ha-sm', { lineHeight: 1.25 }, docked ? 'dsx-head-note-hidden' : undefined) : null,
+        : out.headAfter.small != null ? captionEl(out.headAfter.small, 'ha-sm', { lineHeight: 1.25, whiteSpace: dropAction ? 'normal' : 'nowrap' }, docked ? 'dsx-head-note-hidden' : undefined) : null,
     ))
   }
   if (out.legend && !accessoryHead) {
@@ -735,7 +771,7 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
     // line, ellipsized: a long localized caption must never wrap and push the card's
     // content down. When a headRing is present the caption belongs to that ring head's
     // LEFT column instead — rendered there, by the same builder.
-    headEls.push(captionEl(out.legend, 'lg', { marginTop: `${CAPTION_GAP}px` }))
+    headEls.push(captionEl(out.legend, 'lg', { marginTop: `${CAPTION_GAP}px`, ...(dropAction ? { paddingRight: `${titleReserve}px` } : {}) }))
   }
   if (out.meter && out.meter.length) {
     // Two-line live meter under the title (e.g. peak-pricing windows): the
@@ -816,17 +852,16 @@ export function CardBody({ out, unit, width, squircle, cornerPercent, pinBox, on
   // title, while 「确认」/“Confirm” fit inside this circle at the smaller type size.
   const cornerPos = out.corner?.pos === 'bottom'
     ? { bottom: `${innerPad}px`, right: `${innerPad}px` }
-    : { top: `${innerPad}px`, right: `${innerPad}px` }
+    : { top: `${innerPad + (dropAction ? titleLine + FIGURE_GAP : 0)}px`, right: `${innerPad}px` }
   // The shared 16px glyph, scaled to the corner disc's own 18px-at-scale-1 size — the
   // same wrapper trick the head marks use, so the icon stays crisp at every scale.
   const cornerIcon = React.createElement('span', {
     style: { display: 'flex', transform: `scale(${((18 * scale) / 16).toFixed(3)})` },
   }, refreshIcon)
-  const cornerSize = Math.round(42 * scale)
   const corner = out.corner
     ? React.createElement('button', {
         key: 'corner', type: 'button', className: 'dsx-stats-card-corner' + (out.corner.armed ? ' armed' : ''),
-        style: { ...cornerPos, width: `${cornerSize}px`, height: `${cornerSize}px`, borderRadius: `${Math.round(cornerSize / 2)}px`, fontSize: `${Math.round(10 * scale)}px` },
+        style: { ...cornerPos, width: `${actionSize}px`, height: `${actionSize}px`, borderRadius: `${Math.round(actionSize / 2)}px`, fontSize: `${Math.round(10 * scale)}px` },
         title: out.corner.armed ? out.corner.armedLabel : out.corner.label,
         onClick: (e) => { e.stopPropagation(); if (onAction) onAction(out.corner!.id) },
       }, out.corner.armed ? out.corner.armedLabel : cornerIcon)

@@ -179,33 +179,52 @@ const ctx = {
     },
   },
   get(name) {
-    // The per-session fold route reads the LIVE session store; one fixed session
-    // exercises the real folds — the cache fold (two requests in turn 1, one that
-    // missed in turn 2) and the compaction fold (two automatic folds, one of each
-    // checkpoint spelling, plus a MANUAL /compact tail that must stay out of it).
-    if (name === 'sessions') {
+    // The per-session fold route reads the STORED log through `sessionPersistence`
+    // (the same service `/export` uses) — one fixed session exercises the real
+    // folds: the cache fold (two requests in turn 1, one that missed in turn 2),
+    // the compaction fold (two automatic folds, one of each checkpoint spelling,
+    // plus a MANUAL /compact tail that must stay out of it), and the tool fold.
+    //
+    // The legacy `sessions` store is ALSO provided, holding the empty `.events`
+    // array the current host actually exposes (a Session has `snapshotEvents()`,
+    // not `events`). Its figures are therefore 0: if the route ever goes back to
+    // reading that shape — the bug fixed on 2026-12-12 — these assertions fail
+    // instead of silently green-lighting a channel that answers nothing.
+    const sessionEvents = [
+      { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 9000, cacheWriteTokens: 0 } } },
+      { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 5000, cacheWriteTokens: 0 } } },
+      { type: 'assistant/message', data: { turn: 2, usage: { inputTokens: 9000, outputTokens: 10, cacheReadTokens: 500, cacheWriteTokens: 0 } } },
+      { type: 'tool/call', data: { callId: 'call-1', name: 'read' } },
+      { type: 'tool/result', data: { isError: false, message: { isError: false } } },
+      { type: 'tool/call', data: { callId: 'call-2', name: 'bash' } },
+      { type: 'tool/result', data: { isError: true, message: { isError: true } } },
+      { type: 'tool/call', data: { callId: 'call-3', name: 'read' } },
+      { type: 'tool/result', data: { isError: false, message: { isError: false } } },
+      // Automatic fold #1 — the current checkpoint spelling.
+      { type: 'compaction/summary', time: 1000, data: { compactionId: 'c1', shadowedSeqs: [1, 2, 3], shadowedTokenCount: 700 } },
+      { type: 'user/message', time: 1100, data: { source: { kind: 'compact-checkpoint', compactionId: 'c1' } } },
+      // Automatic fold #2 — the older `plugin: compact` spelling.
+      { type: 'compaction/summary', time: 2000, data: { compactionId: 'c2', shadowedSeqs: [4, 5], shadowedTokenCount: 300 } },
+      { type: 'user/message', time: 2100, data: { source: { kind: 'plugin', plugin: 'compact', compactionId: 'c2' } } },
+      // A MANUAL `/compact`: its checkpoint names the command, the command card
+      // owns it, and this fold must not count it again.
+      { type: 'compaction/summary', time: 3000, data: { compactionId: 'c3', shadowedSeqs: [6], shadowedTokenCount: 50 } },
+      { type: 'user/message', time: 3100, data: { source: { kind: 'compact-checkpoint', compactionId: 'c3', sourceCommandId: 'cmd-1' } } },
+    ].map((event, seq) => (typeof event.seq === 'number' ? event : { ...event, seq }))
+    if (name === 'sessionPersistence') {
       return {
-        get(id) {
+        stat: async (id) => (id === 'session-fixture' ? { eventCount: sessionEvents.length, revision: 'rev-1' } : undefined),
+        open: async (id) => {
           if (id !== 'session-fixture') return undefined
           return {
-            events: [
-              { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 9000, cacheWriteTokens: 0 } } },
-              { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 5000, cacheWriteTokens: 0 } } },
-              { type: 'assistant/message', data: { turn: 2, usage: { inputTokens: 9000, outputTokens: 10, cacheReadTokens: 500, cacheWriteTokens: 0 } } },
-              // Automatic fold #1 — the current checkpoint spelling.
-              { type: 'compaction/summary', seq: 10, time: 1000, data: { compactionId: 'c1', shadowedSeqs: [1, 2, 3], shadowedTokenCount: 700 } },
-              { type: 'user/message', seq: 11, time: 1100, data: { source: { kind: 'compact-checkpoint', compactionId: 'c1' } } },
-              // Automatic fold #2 — the older `plugin: compact` spelling.
-              { type: 'compaction/summary', seq: 12, time: 2000, data: { compactionId: 'c2', shadowedSeqs: [4, 5], shadowedTokenCount: 300 } },
-              { type: 'user/message', seq: 13, time: 2100, data: { source: { kind: 'plugin', plugin: 'compact', compactionId: 'c2' } } },
-              // A MANUAL `/compact`: its checkpoint names the command, the command
-              // card owns it, and this fold must not count it again.
-              { type: 'compaction/summary', seq: 14, time: 3000, data: { compactionId: 'c3', shadowedSeqs: [6], shadowedTokenCount: 50 } },
-              { type: 'user/message', seq: 15, time: 3100, data: { source: { kind: 'compact-checkpoint', compactionId: 'c3', sourceCommandId: 'cmd-1' } } },
-            ],
+            read: async (offset = 0, length = sessionEvents.length) => ({ events: sessionEvents.slice(offset, offset + length) }),
+            close: async () => {},
           }
         },
       }
+    }
+    if (name === 'sessions') {
+      return { get: (id) => (id === 'session-fixture' ? { events: [] } : undefined) }
     }
     if (name !== 'usageCenter') return undefined
     return new FakeUsageCenter()
@@ -352,7 +371,23 @@ const answer = async (url) => {
   try { return JSON.parse(captured.body) } catch { return null }
 }
 
-const folds = await answer('/api/widgets-cache-turns?session=session-fixture')
+const folds = await (async () => {
+  // The fold keeps a durable journal under $DSH_HOME; point it at a throwaway
+  // directory so a gate run never touches the user's real record.
+  const os = await import('node:os')
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  const home = path.join(os.tmpdir(), `dsh-widgets-gate-${process.pid}`)
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    return await answer('/api/widgets-cache-turns?session=session-fixture')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await fs.rm(home, { recursive: true, force: true })
+  }
+})()
 check('compaction count', folds?.compactions?.count === 2, `count=${String(folds?.compactions?.count)}`)
 check('compaction reclaimed', folds?.compactions?.reclaimed === 1000, `reclaimed=${String(folds?.compactions?.reclaimed)}`)
 check('compaction items', folds?.compactions?.items === 5, `items=${String(folds?.compactions?.items)}`)
@@ -360,6 +395,10 @@ check('compaction rows newest first', folds?.compactions?.recent?.[0]?.at === 21
   `recent=${JSON.stringify(folds?.compactions?.recent)}`)
 check('manual /compact excluded', (folds?.compactions?.recent ?? []).every((row) => row.at !== 3100),
   `recent=${JSON.stringify(folds?.compactions?.recent)}`)
+check('tool fold calls', folds?.tools?.calls === 3, `calls=${String(folds?.tools?.calls)}`)
+check('tool fold distinct names', folds?.tools?.tools === 2, `tools=${String(folds?.tools?.tools)}`)
+check('tool fold failures', folds?.tools?.failures === 1, `failures=${String(folds?.tools?.failures)}`)
+check('fold source is the stored log', folds?.source === 'session-persistence', `source=${String(folds?.source)}`)
 
 const family = await answer('/api/widgets-usage-daily?family=commandcode')
 check('family scope available', family?.available === true, JSON.stringify(family))

@@ -18,6 +18,7 @@
  */
 
 import * as React from 'react'
+import { normalizeKeyedChat } from './chat-compat'
 import { DEFAULT_TZ, accumulateHeatmap, buildHeatmapGrid, dateKey, loadHeatmapAnchor, loadHeatmapStore, loadSeen, mergeToday, saveHeatmapAnchor, saveSeen } from '../lib/heatmap-accounting'
 import { type Stats, deriveCacheSeries, deriveCompaction, deriveStats, deriveTools, deriveTrajectory, normalizeGoal, normalizeJobs, normalizeModelSelection, normalizePermissions, normalizeSubagents } from './session-stats'
 import { type BridgeSnapshot, type BridgeState } from '../runtime/bridge'
@@ -25,6 +26,11 @@ import { type Prefs } from '../runtime/prefs'
 import { activeAdapters, readsSchedule } from './sources'
 import { createSourcePoller } from './source-poller'
 import { readScheduleCatalog, subscribeScheduleChanged, type RemoteServiceLike, type ScheduleRemoteFace } from './schedule'
+
+// Host 0.4 may omit a legacy slice. A new [] per bridge render would retrigger
+// the stats effect and its own emit() forever. The absent slice is one stable value.
+const EMPTY_CHAT_NODES: any[] = []
+const EMPTY_RUNNING_CALLS: any[] = []
 
 /** What the collector needs from the composition root that owns the bridge. */
 export interface CollectorDeps {
@@ -55,15 +61,23 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
       // exists resolves to undefined instead of throwing inside the selector,
       // which the slot renderer would answer by abdicating this entry (taking
       // the whole collector, and therefore every card's data, with it).
-      const settled = (useChat
+      const legacyNodes = useChat
         ? useChat((c: any) => c.legacy?.nodes)
-        : useSession((s: any) => s.chat?.legacy?.nodes)) ?? []
+        : useSession((s: any) => s.chat?.legacy?.nodes)
       const timeline = (useChat
         ? useChat((c: any) => c.timeline)
         : useSession((s: any) => s.chat?.timeline)) ?? undefined
-      const runningCalls = (useChat
+      const legacyCalls = useChat
         ? useChat((c: any) => c.legacy?.runningCalls)
-        : useSession((s: any) => s.runningCalls)) ?? []
+        : useSession((s: any) => s.runningCalls)
+      // 0.4's ChatNodeStore.values() is an identity-cached public reader
+      // (including hidden materialized nodes); never select a fresh array.
+      const keyedNodes = useChat
+        ? useChat((c: any) => !c.legacy && typeof c.nodes?.values === 'function' ? c.nodes.values() : undefined)
+        : undefined
+      const compat = React.useMemo(() => normalizeKeyedChat(keyedNodes), [keyedNodes])
+      const settled = legacyNodes ?? (keyedNodes ? compat.settled : EMPTY_CHAT_NODES)
+      const runningCalls = legacyCalls ?? (keyedNodes ? compat.runningCalls : EMPTY_RUNNING_CALLS)
       const running = useSession ? useSession((s: any) => s.running) : false
       const projected = useProjection ? useProjection('sessionStats') : undefined
       const usage = useProjection ? useProjection('tokenUsage') : undefined
@@ -93,6 +107,15 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
       // and the 后台作业 card never appeared). `id` stays as the fallback for a
       // snapshot shape that carries it instead.
       const sessionId = useSession ? useSession((s: any) => s?.sessionId ?? s?.id) : undefined
+      const activeId = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null
+      // Clear the previous session's aggregate before the next paint, leaving
+      // account and device readings alone. Child pollers may mount before the
+      // asynchronous stats fold, so publish the new id in this phase as well.
+      React.useLayoutEffect(() => {
+        if (deps.getState().sessionId !== activeId) {
+          setState({ sessionId: activeId, stats: null, cacheTurns: null })
+        }
+      }, [activeId])
       // Bridge subscription: the sysinfo poll cadence depends on per-instance
       // refresh-interval config, so this collector re-renders on prefs changes
       // (emit) exactly like the capsule/rail bridges do.
@@ -102,9 +125,12 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
       // time, with a cumulative-anchor fallback (v1) when nodes lack `usage`.
       // Persisted across mounts; skipped entirely whenever the authoritative
       // host map (`snap.usageDaily`) is present.
-      const heatmapRef = React.useRef<Record<string, number>>(loadHeatmapStore())
-      const anchorRef = React.useRef<number>(loadHeatmapAnchor())
-      const [heatmap, setHeatmap] = React.useState<Record<string, number>>(heatmapRef.current)
+      // A useRef argument runs on every bridge render. Read both fallback
+      // stores only when this collector mounts, including a session remount.
+      const [heatmap, setHeatmap] = React.useState(loadHeatmapStore)
+      const [initialAnchor] = React.useState(loadHeatmapAnchor)
+      const heatmapRef = React.useRef(heatmap)
+      const anchorRef = React.useRef(initialAnchor)
       // Presence signal: this dock slot renders only while an active session is
       // mounted (the shell drops it on the Hero/no-session state), so mount/
       // unmount is exactly "an active session exists". The rail and the body
@@ -145,8 +171,10 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
         // plugin disagree about the Remote faces (see client/index.ts), and a silent
         // catch there once cost the whole dock slot.
         let face: ScheduleRemoteFace | undefined
+        let remote: RemoteServiceLike | undefined
         try {
-          face = deps.getRemote()?.schedule
+          remote = deps.getRemote()
+          face = remote?.schedule
         } catch (error) {
           console.warn('[dsh-widgets] remote.schedule is not readable in this shell:', error)
           face = undefined
@@ -159,7 +187,7 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
           void readScheduleCatalog(face).then((next) => { if (alive) setState({ schedule: next }) })
         }
         load()
-        const off = subscribeScheduleChanged(face, load)
+        const off = subscribeScheduleChanged(remote, load)
         return () => { alive = false; off() }
       }, [wantsSchedule])
       // One-second tick while a turn is running, so the in-flight LLM and tool
@@ -227,7 +255,7 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
             const start = node.timing?.stepStartTime
             const nodeUsage = node.usage
             if (start == null) continue
-            const total = (isStartF(nodeUsage.uncachedInputTokens) ? nodeUsage.uncachedInputTokens : 0)
+            const total = (isStartF(nodeUsage.uncachedInputTokens) ? nodeUsage.uncachedInputTokens : isStartF(nodeUsage.inputTokens) ? nodeUsage.inputTokens : 0)
               + (isStartF(nodeUsage.cacheReadTokens) ? nodeUsage.cacheReadTokens : 0)
               + (isStartF(nodeUsage.cacheWriteTokens) ? nodeUsage.cacheWriteTokens : 0)
               + (isStartF(nodeUsage.outputTokens) ? nodeUsage.outputTokens : 0)
@@ -409,10 +437,7 @@ export function createCollector(deps: CollectorDeps): (props: any) => React.Reac
           liveTurnMs,
           liveStepMs,
         }
-        // The open session's id rides along so a session-scoped source adapter
-        // (`?session=<id>` host routes, e.g. the per-turn cache channel) can name
-        // the conversation it is asking about.
-        setState({ stats, sessionId: typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null })
+        setState({ stats })
       }, [settled, projected, usage, contextPres, contextBrk, todosProj, modelSelProj, agentPresetProj, goalProj, permsProj, subagentProj, jobsBySession, sessionsById, sessionId, timeline, runningCalls, now, snap.usageDaily, deps.getPrefs().cardConfigs?.heatmap?.monthMode, deps.getPrefs().cardConfigs?.heatmap?.timeZone])
       return React.createElement(React.Fragment, null, pollers)
   }

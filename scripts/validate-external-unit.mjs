@@ -23,15 +23,11 @@ import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { discoverAdapters } from './lib/sources.mjs'
+import { validateExternalUnit } from '../src/client/lib/contract/external.ts'
 
 const ROOT = join(fileURLToPath(new URL('..', import.meta.url)))
 const SELF = fileURLToPath(import.meta.url)
 const BUILTIN_DIR = join(ROOT, 'src', 'widgets')
-const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
-const SIZES = ['2x2', '2x4']
-const SKELETON_SHAPES = ['text', 'rings', 'bars', 'line', 'heatmap', 'figures', 'quotas']
-const MANIFEST_KEYS = new Set(['id', 'order', 'group', 'builtin', 'defaultInstalled', 'sizes', 'locale', 'source', 'skeleton'])
-
 const builtinIds = new Set(readdirSync(BUILTIN_DIR, { withFileTypes: true })
   .filter((d) => d.isDirectory() && !d.name.startsWith('_'))
   .map((d) => d.name))
@@ -45,7 +41,13 @@ function readDescriptor(src) {
   const list = sizes
     ? sizes[1].split(',').map((x) => x.trim().replace(/^['"]|['"]$/g, '')).filter((x) => x !== '')
     : ['2x2']
-  return { id: id ? id[1] : null, sizes: list, hasRender: /(?:^|[^-\w])render\s*:/.test(src) }
+  return {
+    id: id ? id[1] : null,
+    sizes: list,
+    builtin: /\bbuiltin\s*:\s*true\b/.test(src),
+    // Structural check only. Never import or execute an unreviewed unit.
+    render: /(?:^|[^-\w])render\s*:/.test(src) ? () => null : undefined,
+  }
 }
 
 /** Apply the R-list to one submitted unit directory. */
@@ -71,42 +73,12 @@ function reviewDir(dirArg) {
   const src = readFileSync(indexFile, 'utf8')
   const desc = readDescriptor(src)
 
-  const id = typeof manifest.id === 'string' ? manifest.id : ''
-  if (!ID_RE.test(id)) errors.push(`R1 manifest.id "${String(manifest.id)}" is not kebab-case`)
-  if (id !== name && desc.id === name) warnings.push(`directory "${name}" differs from manifest.id "${id}" (fine for a bundle; keep them equal when vendoring into src/widgets/)`)
-  if (desc.id !== id) errors.push(`R2 index.ts id "${String(desc.id)}" !== manifest.id "${id}"`)
-  if (builtinIds.has(id)) errors.push(`R3 id "${id}" collides with a built-in unit`)
-  if (manifest.builtin === true) errors.push('R4 a third-party unit must not declare builtin: true')
-
-  for (const k of Object.keys(manifest)) if (!MANIFEST_KEYS.has(k)) errors.push(`R4+ unknown manifest key "${k}" (known: ${[...MANIFEST_KEYS].join(', ')})`)
-  const manifestSizes = Array.isArray(manifest.sizes) && manifest.sizes.length > 0 ? manifest.sizes : ['2x2']
-  for (const s of manifestSizes) if (!SIZES.includes(s)) errors.push(`R5 unsupported size "${s}"`)
-  for (const s of desc.sizes) if (!SIZES.includes(s)) errors.push(`R5 descriptor size "${s}" unsupported`)
-  const norm = (a) => a.slice().sort().join(',')
-  if (norm(manifestSizes) !== norm(desc.sizes)) errors.push(`R5 manifest sizes [${manifestSizes.join(', ')}] !== descriptor sizes [${desc.sizes.join(', ')}]`)
-  if (manifest.source !== undefined && !sourceIds.has(manifest.source)) {
-    errors.push(`R6 source "${manifest.source}" names no data-source adapter (known: ${[...sourceIds].join(', ')})`)
-  }
-  if (manifest.skeleton !== undefined) {
-    const sk = manifest.skeleton
-    if (sk === null || typeof sk !== 'object' || Array.isArray(sk)) errors.push('R7 skeleton must be an object')
-    else {
-      if (!SKELETON_SHAPES.includes(sk.shape)) errors.push(`R7 skeleton.shape "${String(sk.shape)}" is not one of ${SKELETON_SHAPES.join(' | ')}`)
-      for (const k of Object.keys(sk)) if (!['shape', 'count', 'rows'].includes(k)) errors.push(`R7 unknown skeleton key "${k}"`)
-      for (const k of ['count', 'rows']) {
-        if (sk[k] !== undefined && (!Number.isInteger(sk[k]) || sk[k] < 1)) errors.push(`R7 skeleton.${k} must be a positive integer`)
-      }
-    }
-  }
-  for (const loc of ['zh', 'en']) {
-    const dict = manifest.locale?.[loc]
-    for (const key of [`widget.${id}.name`, `widget.${id}.desc`]) {
-      if (dict === undefined || typeof dict[key] !== 'string' || dict[key] === '') errors.push(`R8 locale.${loc} is missing "${key}" (the market reads it)`)
-    }
-  }
-  if (!desc.hasRender) errors.push('R9 index.ts declares no `render:` — the descriptor must render something (or return null)')
-  if (manifest.order !== undefined && !Number.isInteger(manifest.order)) errors.push('R10 order must be an integer')
-  warnings.push('runtime-only rules (defineWidget identity, render purity) are enforced at registration by src/client/lib/contract/external.ts')
+  errors.push(...validateExternalUnit({ manifest, widget: desc }, {
+    isTaken: id => builtinIds.has(id),
+    hasSource: id => sourceIds.has(id),
+  }))
+  if (manifest?.id !== name && desc.id === name) warnings.push('directory differs from manifest.id')
+  warnings.push('Static check only. Review the code and exercise its bundle in an isolated host.')
   return { name, errors, warnings }
 }
 
@@ -162,6 +134,20 @@ function selfTest() {
     builtin.manifest.builtin = true
     writeFixture(join(tmp, 'zz-self-builtin'), builtin.manifest, builtin.descriptor)
     expect('a unit claiming builtin:true is rejected', run(join(tmp, 'zz-self-builtin')), 1)
+
+    const forged = validFixture('zz-self-forged')
+    writeFixture(join(tmp, 'zz-self-forged'), forged.manifest, forged.descriptor.replace('builtin: false', 'builtin: true'))
+    expect('a descriptor claiming builtin:true is rejected', run(join(tmp, 'zz-self-forged')), 1)
+
+    const extra = validFixture('zz-self-extra')
+    extra.manifest.unexpected = 'typo'
+    writeFixture(join(tmp, 'zz-self-extra'), extra.manifest, extra.descriptor)
+    expect('an unknown manifest key is rejected', run(join(tmp, 'zz-self-extra')), 1)
+
+    const foreign = validFixture('zz-self-foreign')
+    foreign.manifest.locale.zh['widget.counts.name'] = 'wrong'
+    writeFixture(join(tmp, 'zz-self-foreign'), foreign.manifest, foreign.descriptor)
+    expect('a foreign label is rejected', run(join(tmp, 'zz-self-foreign')), 1)
 
     const noSource = validFixture('zz-self-source')
     noSource.manifest.source = 'not-a-source'

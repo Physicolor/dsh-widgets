@@ -1,21 +1,21 @@
 {
- "__combined": "c5a856df5446b86c20cb6545af1fb2d8c8a0a261b1c8c44fd5f26474f0faf441",
+ "__combined": "77700c1af44df734c42e0ca1aaa6cb7c5315f945504c44a146d5cf28c6ae3cb2",
  "sheets": {
   "dsh-widgets/src/client/styles/tokens.module.css": {
-   "sha256": "81f224eac3bebbf2d0d5fcdbfb868032aed3dbb2e296ac0413df47a9fc3d39bb",
-   "bytes": 702
+   "sha256": "120ead19acf41aa8df327fa1ea95fbbab6891eb16237ec1c89a136bbdd715693",
+   "bytes": 785
   },
   "dsh-widgets/src/client/styles/card.module.css": {
-   "sha256": "35fd49042da9731ef4ef49daf2bd9824cfabdbac9cc33c8841d19ae8980571b6",
-   "bytes": 5339
+   "sha256": "ce3ee23947a994ab396cd75bdd9f59df752b953753b453086d1a817497c4daff",
+   "bytes": 5540
   },
   "dsh-widgets/src/client/styles/rail.module.css": {
-   "sha256": "870645308115245c0b0f2f0cc3d45f164e626cae6c1a00a9652d650093ad53fe",
-   "bytes": 5542
+   "sha256": "d944fafcc9aa099e689f3e90567f3e678727a056c192d89269c3b9181f52a2d8",
+   "bytes": 7009
   },
   "dsh-widgets/src/client/styles/panel.module.css": {
-   "sha256": "e5e993a1cf3d263c28633b8cd84e59148766fb70eb195525602ee19cef031c01",
-   "bytes": 3892
+   "sha256": "7a733368d13fd723ed7d90f922faeaf4c526f9bfabc12fc75f5cb95a5ea2213a",
+   "bytes": 3925
   },
   "dsh-widgets/src/client/styles/market.module.css": {
    "sha256": "ab062753b315bcf7bd919a6c8410250a2a7df4193e566ee5f90c06cdbf944a0d",

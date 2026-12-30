@@ -14,8 +14,8 @@ import type { Prefs } from '../runtime/prefs'
  * Whether the rail can follow the shell's column track NATIVELY through CSS
  * anchor positioning (`right: anchor(--dsx-center right)`) instead of being
  * repositioned from JS every frame. Both the rail and its magnify overlay are
- * `position: fixed` and the anchor is the AppFrame's center column
- * (`[class$='_centerCol']`, declared in widgets.module.css), so the browser
+ * `position: fixed`. The active conversation anchors them, with AppFrame's
+ * center column as the legacy fallback (tokens.module.css), so the browser
  * resolves the rail's right edge inside the very layout pass that animates
  * `grid-template-columns`: the rail and the conversation column move as ONE
  * surface —no tween, no frame lag, and none of the per-frame
@@ -23,7 +23,7 @@ import type { Prefs } from '../runtime/prefs'
  * style recalc every animation frame) the fallback path needs.
  */
 export const ANCHOR_FOLLOW = typeof CSS !== 'undefined' && typeof CSS.supports === 'function'
-  && CSS.supports('right: anchor(--dsx-center right)')
+  && CSS.supports('right: anchor(--dsx-center right, anchor(--dsx-legacy-center right, 0px))')
 
 /**
  * ── THE SHELL-METRIC MEMO: one live-document read per frame, not per caller ──
@@ -92,21 +92,6 @@ export function noteRailTop(top: number): void {
 /** Forget the published `top`, so `rowFitSide` goes back to reading the DOM. */
 export function clearRailTop(): void {
   notedRailTop = -1
-}
-
-/**
- * The published rail `top`, or `-1` when it was never published.
- *
- * Callers that need the rail's HEIGHT derive it with `window.innerHeight` (see
- * `notedRailTop`): the rail's box is `top: var(--dsx-rail-top); bottom: 0`, so
- * the subtraction is exact and costs no layout read. The rail's own pane-height
- * observer used `.dsx-stats-rail.clientHeight` instead, and that read landed
- * inside the shell's React commit — a whole-document forced layout per commit
- * while the sidebar animated (measured 2026-10-03, E2 profile: 130.9ms of
- * self-time, the largest own-plugin item of the frame).
- */
-export function getNotedRailTop(): number {
-  return notedRailTop
 }
 
 /**
@@ -230,7 +215,7 @@ export function readColumnWidth(): number {
     const columnEl = document.querySelector('[class$="_centerCol"]')
     const measured = columnEl === null ? 0 : columnEl.getBoundingClientRect().width
     if (measured > 0) return measured
-    const host = document.querySelector('[data-phase]') ?? columnEl
+    const host = chatMeasureHost() ?? columnEl
     const cs = host === null ? null : getComputedStyle(host)
     return cs === null ? 0 : Number.parseFloat(cs.getPropertyValue('--dsh-conversation-column-width'))
   })
@@ -270,9 +255,16 @@ function readChatMeasure(host: Element | null): number {
   })
 }
 
-/** Read the official transcript measure / column width off the conversation root. */
+/** In 0.3 the width is on the active content, not the phase wrapper.
+ * --dsh-chat-user-width is non-inheriting. Keep the older shell fallback. */
+export function chatMeasureHost(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-conversation-content][data-content-phase="active"]:not([data-conversation-variant="embedded"])')
+    ?? document.querySelector<HTMLElement>('[data-phase="active"], [class$="_centerCol"] [data-phase]')
+    ?? document.querySelector<HTMLElement>('[data-phase]')
+}
+
 export function readRailBudget(): number {
-  const host = document.querySelector('[data-phase]') ?? document.querySelector('[class$="_centerCol"]')
+  const host = chatMeasureHost() ?? document.querySelector('[class$="_centerCol"]')
   const columnEl = document.querySelector('[class$="_centerCol"]')
   if (host === null && columnEl === null) return 0
   const columnW = readColumnWidth()
@@ -392,11 +384,6 @@ function measuredRightbarWidth(): number {
   })
 }
 
-/** The rail's normal right inset: it follows the conversation column's right edge. */
-function railAnchorRight(): string {
-  return ANCHOR_FOLLOW ? `anchor(--dsx-center right, ${RIGHTBAR_FALLBACK})` : RIGHTBAR_FALLBACK
-}
-
 /**
  * Root custom-property write that skips identical values.
  *
@@ -432,7 +419,8 @@ export function setRailVar(name: string, value: string): void {
  * panel, which paints ABOVE the rail's conversation-scoped slot, covers it.
  */
 export function applyRailRight(swallowed: boolean): void {
-  const next = swallowed ? '0px' : railAnchorRight()
+  // Clear the override to restore the CSS anchor chain and its JS fallback.
+  const next = swallowed ? '0px' : ''
   const style = document.documentElement.style
   if (style.getPropertyValue('--dsx-rail-right') === next) return
   style.setProperty('--dsx-rail-right', next)
@@ -458,8 +446,6 @@ export interface RailSpace {
   swallowed: boolean
   /** No room and nothing to cover it: hide. */
   hidden: boolean
-  /** Right inset for the rail / magnify / add panel. */
-  right: string
   /** Width the rail draws. */
   drawW: number
   /**
@@ -532,7 +518,6 @@ export function resolveRailSpace(prefs: Prefs, budget: number): RailSpace {
     yielded: layout.constrained,
     swallowed,
     hidden: layout.constrained && !swallowed,
-    right: swallowed ? '0px' : railAnchorRight(),
     drawW,
     shiftX: swallowed ? Math.max(0, drawW - engagedPanelW) : 0,
     claimW: layout.constrained ? 0 : drawW,
@@ -543,10 +528,10 @@ export function resolveRailSpace(prefs: Prefs, budget: number): RailSpace {
 }
 
 /** Budget implied by the track the frame is animating toward (null = unknown). */
-export function predictRailBudget(): number | null {  const column = readTargetColumnWidth()
+export function predictRailBudget(): number | null {
+  const column = readTargetColumnWidth()
   if (column === null) return null
-  const host = document.querySelector('[data-phase]')
-  const content = readChatMeasure(host)
+  const content = readChatMeasure(chatMeasureHost())
   const measure = Number.isFinite(content) && content > 0
     ? content
     : Math.min(920, Math.max(680, column * 0.64))
@@ -584,11 +569,8 @@ export function readMaxCardSide(pad: number, base: number): number {
  *   side = (railHeight –6 –rows·pad) / rows
  */
 function rowFitSide(rows: number, pad: number): number {
-  // Fast path: the rail's box is `top: var(--dsx-rail-top); bottom: 0` (fixed, border-box),
-  // so its height is a SUBTRACTION once measure.ts has published the top. This is what the
-  // fallback branch below already assumed; publishing the number just lets us skip the
-  // `.dsx-stats-rail.clientHeight` forced layout on the yield beat (measured 2026-10-03:
-  // that read was inside the `ontransitionrun` frame — 52–61ms open / 39–83ms close).
+  // Size tiers use the space below the header. Opening the summary only
+  // changes how many rows fit, not the grid's card sizes or column count.
   const innerH = notedRailTop >= 0
     ? Math.max(0, window.innerHeight - notedRailTop)
     // `clientHeight` / the fallback's computed style are LAYOUT reads: memoised per frame
@@ -690,6 +672,3 @@ export function resolveRailLayout(prefs: Prefs, budget: number, minSide: number,
   const side = Math.max(base, Math.min(tier(fluid), ceiling))
   return { side, columns, railW: widthOf(columns, side), constrained: false }
 }
-
-/** Right inset the JS fallback path publishes (and the anchor fallback reads). */
-const RIGHTBAR_FALLBACK = 'var(--dsx-rightbar-w, var(--dsh-sidebar-width, 0px))'

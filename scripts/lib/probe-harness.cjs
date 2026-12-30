@@ -117,8 +117,8 @@ async function galleryPage(options = {}) {
           [path.join(ROOT, 'scripts', 'preview', 'gallery.mjs'), '--no-shot'],
           { cwd: ROOT, encoding: 'utf8' },
         )
-        if (!fs.existsSync(GALLERY_PAGE)) {
-          throw new Error(`gallery build produced no page (exit ${run.status})\n${(run.stderr || '').slice(-2000)}`)
+        if (run.status !== 0 || !fs.existsSync(GALLERY_PAGE)) {
+          throw new Error(`gallery build failed (exit ${run.status})\n${(run.stderr || run.stdout || '').slice(-2000)}`)
         }
       }
     })()

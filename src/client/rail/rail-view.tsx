@@ -23,14 +23,15 @@ import { WIDGETS, WIDGET_RUNTIME } from '../lib/registry'
 import { hasSource } from '../data/sources'
 import { parseInstanceKey, sizesOf, widgetName } from '../lib/contract/helpers'
 import type { WidgetRenderOut, WidgetSize } from '../lib/contract/types'
-import { buildLiveStats } from '../runtime/live-stats'
+import { statsForSnapshot } from '../runtime/live-stats'
 import { type BridgeSnapshot } from '../runtime/bridge'
 import { curveToEasing, curveToProgress, overshootCurve, type Prefs } from '../runtime/prefs'
 import { CardBody } from '../render/CardBody'
+import { cardRadius } from '../render/card-geometry'
 import { settingsGearIcon } from '../render/icons'
 import { applyTimerOp, timerOpOf } from '../lib/timer-state'
 import { t } from '../i18n'
-import { BASE_SIDE, RAIL_ROW_SEAT, applyRailRight, getNotedRailTop, resolveRailSpace, setRailVar } from './geometry'
+import { BASE_SIDE, RAIL_ROW_SEAT, applyRailRight, resolveRailSpace, setRailVar } from './geometry'
 import { RAIL_TOP_INSET, RailWave, SLOT_CUT_CLASS } from './wave/RailWave'
 import { createWaveGeometry } from './wave/wave-geometry'
 import { settleFoldInset } from './fold-inset'
@@ -406,38 +407,18 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
           if (found !== null) railElRef.current = found
           return found
         }
-        const measure = (): void => {
+        const measure = (entry?: ResizeObserverEntry): void => {
           const rail = railElement()
           if (rail === null) return
-          // Hand React a VALUE, never an updater: an updater runs in the RENDER
-          // phase, where the DOM is already dirty from the commit, so the read
-          // forced a whole-document layout and its cost landed on the sidebar
-          // animation. Measured 2026-10-03 (E2 profile): that updater's self-time
-          // was 130.9ms — the single largest own-plugin item of the frame. A plain
-          // value keeps the same Object.is bail-out, so an unchanged height still
-          // skips the re-render.
-          //
-          // And do not read `rail.clientHeight` at all while the published rail
-          // `top` is known: the element is `top: var(--dsx-rail-top); bottom: 0`
-          // with a border-box and no border, so its padding-box height IS
-          // `window.innerHeight − railTop` — an arithmetic identity, no layout.
-          // Verified against the live stage (1707×1067): closed `top=44, h=1023`
-          // and open `top=72, h=995`, both exactly `innerHeight − top`. The DOM
-          // read still exists as the fallback for the window before the first
-          // publish (and after teardown), where the identity has no `top` to use.
-          const top = getNotedRailTop()
-          setRailPaneH(top >= 0 ? Math.max(0, window.innerHeight - top) : rail.clientHeight)
-          // The deck's real origin inside the rail (see `railTopInset`). A parse failure
-          // (a detached rail, an exotic theme) falls back to the authored inset.
+          // The summary can move the deck below the header without a
+          // viewport resize. Use the actual visible height for row snapping.
+          setRailPaneH(entry?.borderBoxSize?.[0]?.blockSize ?? rail.clientHeight)
           const inset = Number.parseFloat(getComputedStyle(rail).paddingTop)
           setRailTopInset(Number.isFinite(inset) ? inset : RAIL_TOP_INSET)
         }
         measure()
         if (typeof ResizeObserver === 'undefined') return
-        const ro = new ResizeObserver(() => measure())
-        // Window resize changes the rail's height even when nothing else does.
-        window.addEventListener('resize', measure)
-        /** The element the two observers are attached to, so re-attaching is idempotent. */
+        const ro = new ResizeObserver(([entry]) => measure(entry))
         let observed: HTMLDivElement | null = null
         // A co-tenant's push arrives as an inline `padding-top` write (tweened, so many
         // writes over ~260ms) and moves the deck WITHOUT changing any size the observers
@@ -469,7 +450,6 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
           if (insetFrame !== 0) window.cancelAnimationFrame(insetFrame)
           bodyMo.disconnect()
           mo.disconnect()
-          window.removeEventListener('resize', measure)
           ro.disconnect()
         }
       }, [snap.open, snap.hasSession])
@@ -959,17 +939,19 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
       // 6/6 — that one is a dead variable, no rule reads it, so it is gone).
       setRailVar('--dsx-rail-w', `${space.claimW}px`)
       setRailVar('--dsx-rail-pad', `${pad}px`)
+      setRailVar('--dsx-rail-radius', `${cardRadius(side, prefs.cornerPercent)}px`)
       applyRailRight(space.swallowed)
       // --dsx-rail-scroll is owned by RailWave (it tracks the rail's scrollTop).
       // Live stats (session figures + the bridge's payload slices + this
-      // instance's own config) are assembled by ONE shared fold, `buildLiveStats`
+      // instance's own config) are assembled by one shared fold, `statsForSnapshot`
       // — the same record the preview surfaces render from, so "the preview shows
       // what the rail card shows" is structural instead of a second
       // implementation kept in sync by hand. The fold's rules (heatmap fallback,
       // pooled view modes, config-last) live in runtime/live-stats.ts.
       interface RailItem { key: string; size: WidgetSize; w: (typeof WIDGETS)[number]; out: NonNullable<ReturnType<(typeof WIDGETS)[number]['render']>>; baseW: number }
-      // Pooled usage views live in `buildLiveStats` (it owns the fold), so the
-      // rail no longer derives them here.
+      // Compute the shared values once for this render. Each widget still
+      // receives its own record with its own configuration applied last.
+      const liveStats = statsForSnapshot(snap, prefs, armedAction)
       const items: RailItem[] = prefs.order
         .filter((id) => prefs.installed.indexOf(id) !== -1)
         .map((key) => {          const { widgetId, size } = parseInstanceKey(key)
@@ -983,7 +965,7 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
           let out: WidgetRenderOut | null
           const outKey = `${key}|${size}`
           try {
-            out = w.render(buildLiveStats(snap, prefs, key, armedAction), { size })
+            out = w.render(liveStats(key), { size })
           } catch (error) {
             console.error(`[dsh-widgets] widget ${widgetId}@${size} render crashed:`, error)
             out = { title: widgetName(w), value: '—', legend: t('ui.renderError') }
@@ -1042,7 +1024,7 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
       // Wave placement geometry (scale field / reflow / add-button slot) lives in its
       // own module: see rail/wave/wave-geometry.ts.
       const {
-        rows, active, deckBottom, staticLayout, stepScale, scaleFor, placeCards, nearest, xPts, yPts, addSlotFor,
+        rows, active, deckBottom, staticLayout, stepScale, scaleFor, placeCards, layoutAt, nearest, xPts, yPts, addSlotFor,
       } = createWaveGeometry({ items, side, pad, columns, railW, multi, magnify: prefs.magnify, realTime: prefs.realTime })
 // Deck height covers the live reflow bottom AND the add button (when it
       // hangs below the deck), so neither ever clips or pushes unexpectedly.
@@ -1237,10 +1219,9 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
        */
       const cardFrom = Math.min(1, Math.max(0.5, prefs.animScale))
       // Static deck: resting grid + every interactive affordance. Built HERE so
-      // its element identity stays stable while the pointer moves —RailWave
-      // re-renders per hover frame, and React bails out of this whole subtree
-      // because the element object it receives never changes. The engage fade is
-      // the `.dsx-wave-deck` class the wave puts on its wrapper (no re-render).
+      // its element identity stays stable while the pointer moves. The
+      // moving layer updates transforms directly and reveals itself via
+      // the wave class on the deck.
       const deck = React.createElement('div', { key: '__deck', ref: deckRef, style: { position: 'relative', height: `${deckH}px` } as React.CSSProperties },
         staticLayout.map((c, idx) => {
           const it = items[idx]
@@ -1282,7 +1263,7 @@ export function createRailView(deps: RailViewDeps): () => React.ReactElement | n
         // is portaled to <body> at z-index 26, above the panel's un-z-indexed column) must not
         // paint over it either. Owner's report, 2026-10-03: 「右侧打开右侧边栏时也会激活悬浮显示」.
         covered: space.swallowed,
-        placeCards, scaleFor, nearest, stepScale, xPts, yPts, addSlotFor,
+        placeCards, layoutAt, scaleFor, nearest, stepScale, xPts, yPts, addSlotFor,
         restLayout: staticLayout, restAdd: staticAdd,
         live: snap.open && snap.hasSession, shiftX: space.shiftX, columns, wholeCards: prefs.wholeCards,
         topInset: railTopInset,

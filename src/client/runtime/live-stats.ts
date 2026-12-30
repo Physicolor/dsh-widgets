@@ -22,7 +22,7 @@
 
 import { DEFAULT_TZ, buildHeatmapGrid, dateKey, loadHeatmapStore } from '../lib/heatmap-accounting'
 import type { WidgetStats } from '../lib/contract/types'
-import { normalizeCompactions } from '../data/session-stats'
+import { normalizeCompactions, normalizeToolFold } from '../data/session-stats'
 import type { BridgeSnapshot } from './bridge'
 import type { Prefs } from './prefs'
 
@@ -41,6 +41,11 @@ const ZERO_STATS = {
  * @returns the exact record the rail passes to `Widget.render`.
  */
 export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, armedAction: string | null = null): WidgetStats {
+  return statsForSnapshot(snap, prefs, armedAction)(key)
+}
+
+/** Scoped to a single render. Never cache across sessions, days or preference changes. */
+export function statsForSnapshot(snap: BridgeSnapshot, prefs: Prefs, armedAction: string | null = null) {
   const statsHeat = snap.stats as (WidgetStats & { heatmapRaw?: Record<string, number>; heatmapGrid?: unknown }) | null
   const fallbackRaw = statsHeat?.heatmapRaw && Object.keys(statsHeat.heatmapRaw).length > 0
     ? statsHeat.heatmapRaw
@@ -67,6 +72,14 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
   // 上下文压缩 counter has to read 2 for a session that folded twice whether or
   // not 加载更多 was pressed — so the host's fold wins whenever it is present.
   const hostCompactions = normalizeCompactions(snap.cacheTurns?.compactions)
+  // The same rule for the 工具调用 card's cumulative numbers: `snap.stats.tools`
+  // counts the tool results inside the loaded window, so a session whose earlier
+  // turns were never paged in printed a fraction of its real call count. The
+  // host's whole-log fold supplies calls / distinct names / failures; `slowest`
+  // and `running` stay live, because they describe what is happening or visible
+  // now, not what the log has ever contained.
+  const hostTools = normalizeToolFold(snap.cacheTurns?.tools)
+  const liveTools = (snap.stats as WidgetStats | null)?.tools
   // The plan family's day map, with TODAY aligned to the machine-wide one.
   //
   // Two cards print "today's tokens" from two host folds: the heatmap reads the
@@ -91,7 +104,7 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
       : typeof machineToday === 'number' && typeof hostFamilyToday === 'number' && hostFamilyToday > machineToday
         ? { ...snap.commandCodeDaily, [heatTodayKey]: machineToday }
         : snap.commandCodeDaily
-  return {
+  const shared = {
     ...base,
     usageData: snap.usageData,
     usageMulti: snap.usageMulti,
@@ -106,6 +119,9 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
     // `snap.stats`'s own loaded-window fold, which the card only falls back to.
     cacheTurns: snap.cacheTurns,
     ...(hostCompactions !== null ? { compactions: hostCompactions } : {}),
+    ...(hostTools !== null
+      ? { tools: { calls: hostTools.calls, tools: hostTools.tools, failures: hostTools.failures, slowest: liveTools?.slowest ?? null, running: liveTools?.running ?? null } }
+      : {}),
     github: snap.github,
     githubError: snap.githubError,
     deepseekBalance: snap.deepseekBalance,
@@ -116,6 +132,6 @@ export function buildLiveStats(snap: BridgeSnapshot, prefs: Prefs, key: string, 
     // copied explicitly like the other live sources above. `null` = never read (no
     // schedule-aware card installed), which the cards render as `—`.
     schedule: snap.schedule,
-    ...(prefs.cardConfigs?.[key] ?? {}),
-  } as WidgetStats
+  }
+  return (key: string) => ({ ...shared, ...(prefs.cardConfigs?.[key] ?? {}) } as WidgetStats)
 }

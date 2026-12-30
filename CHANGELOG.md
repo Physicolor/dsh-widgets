@@ -13,9 +13,120 @@ Where each kind of detail lives:
 
 Every entry is written in the language of the file it lives in: English here, Chinese in `CHANGELOG.zh-CN.md`. A term that names a piece of the UI is quoted the way the UI itself says it in that language.
 
+## v1.9.6
+
+- Compatibility: add 0.4.0-rc.2/0.4.1-alpha.1 ranges; map keyed ChatNodeStore to settled messages and tool records using recorded timing, with stable empty fallback and memoized transformation. Scoped local accounting accepts both uncached input field names, counts each committed step once, and does not represent failed provider attempts or a bill.
+- The native session summary and rail, long conversation rendering, streamed reply and exact incremental token accounting are exercised on packaged isolated 0.3 and 0.4 prerelease hosts. Unknown 0.4 CSS cohorts remain native.
+- Scheduled-task change notifications belong to the root Remote service, and paused/ended records are not active. The calendar refreshes on actual catalog change.
+
+
+- The rail glides up and down with the native summary. Continuous mode highlights the hit immediately and prepares visible tiles in idle batches. The trajectory strip now animates with transforms where supported.
+- Added a reversible long-conversation optimization for verified Harness chat styles. The switch is under **Look & Layout → Host UI**. See the [measurement protocol and results](docs/FIX-2026-12-26-motion.md).
+
+- The native Harness 0.3 Session panel sits above the cards. The two toggles and scroll areas work independently. Both share a single horizontal inset and preserve the reading width during a drag.
+- The hover wave updates positions in one animation frame callback. Both continuous and snapped modes remain available. When the panel changes height, the peak follows the card under a stationary pointer. The last partial row, whole-card switch and first hover after closing the file sidebar now work correctly.
+- Two CSS anchors replace a legacy selector that made an incoming chart restyle the entire transcript. Concurrent hardware requests share a sample. Its one-second cache starts when the sample is ready.
+- The bar charts size each bar and its gap as a fraction of the column and reserve space for dates. The digital clock fits its tile. Settings displays one Widgets glyph.
+- Switching sessions clears the previous full-history readings and prevents late results from replacing the new chart. Tool totals no longer depend on having another card installed. A missing compaction timestamp no longer breaks the card.
+- The [standalone example](examples/steps-per-turn/) exercises the public entry point, registration checks, cleanup and late restoration. The [isolated probe](scripts/probe-rail-session.cjs) checks it inside Harness.
+
+<details>
+<summary>Development history · superseded experiment with mutually exclusive panels</summary>
+
+
+> DSH `0.3.0-rc.1` added a Session panel (「显示会话面板」): a 300–360px card docked at the
+> conversation frame's end edge, reserving 348px through `--dsh-chat-end-reserve`, painted
+> INSIDE the Chat frame (the `conversation.chat.aside` layer, z-index 9). That reserve is
+> exactly the panel's own footprint, so an ordinary window has no deck-sized gap left
+> beside it — and the panel paints below the rail's body-level fixed layers, so the rail
+> covered it while the panel's row tooltips floated over the widgets.
+
+- The two now take turns by STATE, never by measurement: while the rail is open
+  (`body.dsx-stats-active`), the official panel is kept invisible
+  (`body.dsx-stats-active [data-session-panel] { visibility: hidden }`); closing the rail
+  hands the edge back and the panel returns. The panel's own switch and persisted state are
+  never touched, and `visibility` (not `display`) keeps its box measurable.
+- Pressing the panel's own toggle while the rail is open now hands the edge over instead of
+  flipping a switch nothing can see: a capture-phase click closes the rail first, and the
+  panel (already docked, or turned on by that same press) becomes visible and stays. When
+  the panel was already on, its click is swallowed so it is not turned off.
+- An earlier attempt measured the transcript-to-panel gap every frame and let the rail sit
+  beside the panel. With that gap at ~0 the surfaces fought frame by frame: the panel
+  appeared for a few seconds, the next measure hid it, and the take-over's padding shifted
+  the panel's own anchor left, over the transcript. That path is removed.
+- `scripts/probe-official-panel-coexist.cjs` keeps the live-measurement attempt and its
+  limitation on record (a second browser client connects but cannot open sessions).
+- Verified: `tsc --noEmit`, `probe:geometry:offline` (14/14), `npm run build`; live on the
+  desktop window the rail opens with all cards, no panel flash, and the panel is gone while
+  the rail is open.
+
+</details>
+
+### Included from unreleased 1.9.5 — the 0.3 line is admitted instead of refused
+
+> DSH `0.3.0-rc.1` refused this bundle with `incompatible-version`: the plugin declares no
+> `engines.dsh`, so every `@deepseek-ai/dsh-*` peer range had to match, and both
+> `@deepseek-ai/dsh-client-ui-primitives` and `-ui-slots` stopped at `^0.2.0-rc.1` while the
+> 0.3 client ships `0.3.0-rc.1`. The plugin was never asked to load — the row was simply not
+> composed.
+
+- `peerDependencies` of `@deepseek-ai/dsh-client-ui-primitives` and `@deepseek-ai/dsh-client-ui-slots` now also accept `^0.3.0-rc.1`, and `engines.dsh` (`>=0.1.0-rc.6 <0.4.0-0`) states the supported line so a future `0.3.x` is not refused by a peer range again.
+- Audited against the release's own upgrade guides (`v0.2.2-rc.5` … `v0.3.0-alpha.1`): the client uses no React 19-removed API (no `ReactDOM.render`, `findDOMNode`, `defaultProps`, string refs), imports the client packages from their package root — which the 0.3 module table still serves — and registers no slot the guides renamed (`settings.general.item` additions remain supported). The host half reads `sessionPersistence`/`webServer`/`credentials`, all still mounted in 0.3.
+- Still to confirm live after a restart (it needs the new client): the `[data-slot-item]`/factory root wrappers introduced in `0.2.3-alpha.2` add a `display: contents` parent, so the one direct-child selector on `conversation.composer.dock` (`primitives.module.css:268`) may now address the item root; and the devDependencies still type-check against React 18 declarations even though the runtime is React 19. Both are render-level checks, not load-blocking ones.
+
+### Included from unreleased 1.9.4 — the whole-log channel reads the log the host actually has
+
+> v1.9.3 moved the 上下文压缩 / 缓存趋势 folds to the host, but the route read
+> `ctx.get('sessions').get(id).events`. In the current host that service is the
+> SessionRegistry: `get(id)` only answers for a session this process holds **in
+> memory**, and a `Session` exposes `snapshotEvents()` — there is no `events`
+> property. Measured on 2026-12-12: every probe to
+> `/api/widgets-cache-turns?session=…` returned `session-not-loaded`, including the
+> session on screen, while the stored logs of the two probed sessions held **3**
+> and **4** compactions. Every card therefore fell back to its loaded-window fold
+> and printed a fraction of the real count — the exact bug the route was meant to
+> end. The card's number was never the problem; the channel was dead on arrival.
+
+### Fixed — 上下文压缩 and 工具调用 count the stored log, whatever the browser loaded
+
+- `host/session-cache.ts` now reads through `ctx.get('sessionPersistence')` (the
+  service `/export` uses): `open(id, 'read')` → `read(offset, 2500)` chunks →
+  `close()`. It returns the contiguous validated log from seq 0 whether or not any
+  browser ever paged it in, and it never takes write ownership.
+- The fold is kept in a **durable journal** (`$DSH_HOME/dsh-widgets-session-fold.json`,
+  atomic tmp+rename, 400 sessions LRU) keyed by session and last-read seq, so a
+  compaction that has landed stays counted across reloads, restarts and
+  "only the tail is loaded". A poll whose `stat()` says the log is unchanged
+  (equal `eventCount` or `revision`) answers from disk without decoding anything;
+  otherwise only the appended tail is read. A late `compaction/summary` for a
+  checkpoint already counted still patches its figures (the count was right, the
+  sums move).
+- The whole-log **tool fold** rides the same pass: `tool/call` counts calls and
+  distinct names, `tool/result` counts failures, exposed as `tools` on the payload
+  and preferred by `runtime/live-stats.ts`. `slowest` / `running` stay on the
+  loaded window on purpose — they describe what is happening now.
+- The legacy `sessions` path is kept for an older host, but it now reads the
+  Session's real accessor (`snapshotEvents()`, or an `events` function) instead of
+  a property that does not exist.
+- Verified offline against the real stored logs: `recorded-session` folds **3**
+  compactions (655,837 tokens / 2,767 items), **2,158** tool calls / **33** names /
+  **41** failures and 139 turns; `recorded-session` folds **4** compactions
+  (2,502,307 tokens / 1,493 items). Second poll: **0** log reads; after a new
+  compaction lands: one read starting at the previous `lastSeq`.
+- G8 now drives the route through a `sessionPersistence` fixture (the real
+  contract) and keeps a legacy `sessions` mock returning the empty `.events` array
+  the current host really exposes — so a regression to that shape fails the gate
+  instead of passing it, which is how v1.9.3 stayed green through the outage. It
+  also pins the tool fold and the payload's `source`.
+- Not fixed on purpose: 轨迹 / 轨迹统计 stay a windowed live strip, not a cumulative
+  record — the same class of "only the loaded window" number, but the card is
+  about the current rhythm and a whole-session beat list would be the wrong shape.
+  会话概览 / tokens / 成本 already read host-persisted projections
+  (`sessionStats`, `tokenUsage`), so they were never window-limited.
+
 ## v1.9.3 — two cards read the whole log, one plan's tokens find their pool
 
-> `session-d5d370f4` folded its history twice (seq 2547 and 5017). dsh-context, which folds the log in the host, read **2**; the 上下文压缩 card printed **0**. The client transcript is paginated — `PAGE_MESSAGES = 50`, and that session's loaded tail page starts at seq 6745 — so the fold over `useChat().legacy.nodes` saw neither checkpoint. In the same session the 额度预测 card's 今日用量 sat frozen: since 2026-11-18 every Command Code request is logged as `provider: 'magpie'` with model `commandcode/…`, so its `provider=commandcode` scope matched nothing. Measured on 2026-11-23 against this machine's index: the exact-provider map's newest row is 2026-11-12 (no row for the day at all) while the same day's Command Code FAMILY holds 217.1M tokens.
+> `recorded-session` folded its history twice (seq 2547 and 5017). dsh-context, which folds the log in the host, read **2**; the 上下文压缩 card printed **0**. The client transcript is paginated — `PAGE_MESSAGES = 50`, and that session's loaded tail page starts at seq 6745 — so the fold over `useChat().legacy.nodes` saw neither checkpoint. In the same session the 额度预测 card's 今日用量 sat frozen: since 2026-11-18 every Command Code request is logged as `provider: 'magpie'` with model `commandcode/…`, so its `provider=commandcode` scope matched nothing. Measured on 2026-11-23 against this machine's index: the exact-provider map's newest row is 2026-11-12 (no row for the day at all) while the same day's Command Code FAMILY holds 217.1M tokens.
 
 ### Fixed — 上下文压缩 counts every fold, not just the loaded page
 

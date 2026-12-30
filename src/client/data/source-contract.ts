@@ -122,9 +122,8 @@ export interface SourceAdapter {
    * Installed widgets that make this source worth polling, by their manifest's
    * `source`. Default `[id]` — the source owns the cards that declare it.
    *
-   * Override it for a source that FEEDS another source's cards instead of owning
-   * them: the machine-wide day map is read by the usage AND cc families and no
-   * widget declares `usage-daily` directly, so it lists both.
+   * List additional families that read this stream. A direct declaration
+   * in a manifest remains sufficient, including for external widgets.
    */
   consumerSources?: readonly string[]
   /**

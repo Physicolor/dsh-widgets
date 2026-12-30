@@ -110,12 +110,9 @@
 }
 
 /* ---- Official settings-nav glyph for our section ----------------------------
- * The shell's settings nav picks its glyph from the section ID and only knows
- * its three built-in IDs ("models" / "agent-presets" / "plugins"); every other
- * section — ours included — falls back to the generic settings gear. The
- * section contract carries no icon field, so the client half marks OUR row with
- * `data-dsx-nav` (matched by our own registered label) and paints the glyph
- * here, as a mask of the app icon's four-tile motif.
+ * DSH 0.3 renders our contribution in settings.section.icon. Older hosts
+ * instead put a generic gear directly in the button. Limit the mask to the
+ * latter markup so that only one icon is ever painted.
  *
  * OUTLINE, not the filled mark: the official 16px set is stroke-based at
  * `stroke-width: 1.25` (@deepseek-ai/dsh-client-ui-primitives), and a filled
@@ -124,13 +121,12 @@
  * between two strokes stays ~1.7px instead of collapsing to 0.75px.
  *
  * Scoped to the marked row only: no other plugin's class name is read or
- * styled, and the attribute is removed with the owning effect. Delete this
- * block and the marker once the official section contract accepts an icon. */
+ * styled, and the attribute is removed with the owning effect. */
 [data-dsx-nav='widgets'] > svg {
   display: none;
 }
 
-[data-dsx-nav='widgets']::before {
+[data-dsx-nav='widgets']:not(:has([data-slot='settings.section.icon']))::before {
   content: '';
   flex: none;
   width: 16px;
@@ -325,6 +321,14 @@
     opacity 260ms linear;
   transform-origin: left center;
 }
+.dsx-lanes-motion {
+  container-type: inline-size;
+}
+.dsx-lanes-motion .dsx-lane-seg {
+  /* The independent transform properties leave transform free for the
+     arrival animation. Neither moving nor resizing a beat needs layout. */
+  transition-property: translate, scale, opacity;
+}
 @keyframes dsx-lane-in {
   from {
     transform: scaleX(0.06);
@@ -438,7 +442,7 @@ html.dsx-live-width [data-conversation-scroll] {
  * `[data-yielded] .dsx-stats-addpanel` never matched anything. Address the
  * portal from the body. */
 [data-yielded] .dsx-stats-rail,
-body:has(.dsx-stats-drawer[data-yielded]) .dsx-stats-addpanel {
+body:has(> :where(.dsx-stats-drawer-layer) > .dsx-stats-drawer[data-yielded]) .dsx-stats-addpanel {
   pointer-events: none !important;
 }
 

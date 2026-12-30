@@ -34,9 +34,9 @@ export function WidgetsPage({ controller, hideHeader }: { controller: WidgetsCon
     hideHeader ? null : React.createElement('h2', { className: 'dsx-page-title' }, t('page.title')),
     hideHeader ? null : React.createElement('p', { className: 'dsx-page-intro' }, t('page.desc')),
     React.createElement('div', { className: 'dsx-tabbar', style: { flex: 'none' } },
-      React.createElement('button', { type: 'button', className: 'dsx-tab', 'data-active': tab === 'config', onClick: () => setTab('config') }, t('tab.config')),
-      React.createElement('button', { type: 'button', className: 'dsx-tab', 'data-active': tab === 'market', onClick: () => setTab('market') }, t('tab.market')),
-      React.createElement('button', { type: 'button', className: 'dsx-tab', 'data-active': tab === 'settings', onClick: () => setTab('settings') }, t('tab.settings')),
+      React.createElement('button', { type: 'button', className: 'dsx-tab', 'data-active': tab === 'config', 'aria-pressed': tab === 'config', onClick: () => setTab('config') }, t('tab.config')),
+      React.createElement('button', { type: 'button', className: 'dsx-tab', 'data-active': tab === 'market', 'aria-pressed': tab === 'market', onClick: () => setTab('market') }, t('tab.market')),
+      React.createElement('button', { type: 'button', className: 'dsx-tab', 'data-active': tab === 'settings', 'aria-pressed': tab === 'settings', onClick: () => setTab('settings') }, t('tab.settings')),
     ),
     // The active tab owns the remaining height and its own scroll (`minHeight: 0`
     // is what lets it shrink below its content instead of growing the panel).
@@ -131,7 +131,7 @@ function Tip({ note, children }: { note: string | null; children?: React.ReactNo
  * they are two independent settings, so each gets its own editor rather than a
  * selector that would hide half the page's state behind a click.
  */
-function CurveRow({ titleKey, descKey, value, onChange }: { titleKey: string; descKey: string; value: AnimCurve; onChange: (next: AnimCurve) => void }): React.ReactElement {
+function CurveRow({ titleKey, descKey, value, bounce, onChange }: { titleKey: string; descKey: string; value: AnimCurve; bounce?: number; onChange: (next: AnimCurve) => void }): React.ReactElement {
   const active = presetOf(value)?.id ?? null
   return React.createElement('div', { className: 'dsx-set-curve' },
     React.createElement('div', { className: 'dsx-set-curve-info' },
@@ -140,7 +140,7 @@ function CurveRow({ titleKey, descKey, value, onChange }: { titleKey: string; de
       React.createElement('div', { className: 'dsx-set-pills' },
         CURVE_PRESETS.map((p) => React.createElement('button', {
           key: p.id, type: 'button', className: 'dsx-pill',
-          'data-active': active === p.id,
+          'data-active': active === p.id, 'aria-pressed': active === p.id,
           onClick: () => onChange({ ...p.curve }),
         }, t(p.key))),
         // "Custom" is DERIVED (no preset matches the four numbers) instead of a
@@ -148,7 +148,7 @@ function CurveRow({ titleKey, descKey, value, onChange }: { titleKey: string; de
         active === null ? React.createElement('button', { key: 'custom', type: 'button', className: 'dsx-pill', 'data-active': true, disabled: true }, t('settings.animCurve.custom')) : null,
       ),
     ),
-    React.createElement(CurveEditor, { value, onChange }),
+    React.createElement(CurveEditor, { label: t(titleKey), value, bounce, onChange }),
   )
 }
 
@@ -159,6 +159,8 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
   // this plugin, and a silent one-click reset of the whole page is the kind of
   // destructive affordance that needs a confirmation.
   const [confirmReset, setConfirmReset] = React.useState(false)
+  const [reEnabled, setReEnabled] = React.useState(false)
+  const canScale = prefs.openShape !== 'slide'
   React.useEffect(() => {
     if (!confirmReset) return
     const timer = window.setTimeout(() => setConfirmReset(false), 3000)
@@ -167,6 +169,7 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
   const resetSettings = (): void => {
     if (!confirmReset) { setConfirmReset(true); return }
     setConfirmReset(false)
+    if (!prefs.streamLayout) setReEnabled(true)
     setPrefs(settingsResetPatch())
   }
   const colValue = [1, 2, 3, 4].indexOf(prefs.columns) !== -1 ? prefs.columns : 2
@@ -232,7 +235,7 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
     // ── 悬浮放大 ──────────────────────────────────────────────────────────────
     React.createElement(Group, { title: t('settings.group.hover.title'), desc: t('settings.group.hover.desc') },
       React.createElement(Row, {
-        title: t('settings.realtime.title'), desc: t('settings.realtime.desc'),
+        title: t('settings.realtime.title'), desc: t(prefs.magnify === 1 ? 'settings.realtime.atRest' : 'settings.realtime.desc'),
         children: React.createElement(Toggle, { title: t('settings.realtime.title'), checked: prefs.realTime, onChange: (next) => setPrefs({ realTime: next }) }),
       }),
       React.createElement(Row, { title: t('settings.magnify.title'), children: React.createElement(Stepper, { min: 1, max: 1.4, step: 0.05, value: prefs.magnify, unit: 'x', format: (v) => String(Math.round(v * 100) / 100), onChange: (v) => setPrefs({ magnify: v }) }) }),
@@ -248,7 +251,7 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
     // it is the outer half of the gesture.
     React.createElement(Group, { title: t('settings.group.anim.title'), desc: t('settings.group.anim.desc') },
       React.createElement(Row, {
-        title: t('settings.openShape.title'), desc: t('settings.openShape.desc'),
+        title: t('settings.openShape.title'), desc: t('settings.openShape.' + prefs.openShape + 'Hint'),
         children: React.createElement(Select, {
           value: prefs.openShape,
           options: [
@@ -260,11 +263,15 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
           title: t('settings.openShape.title'),
         }),
       }),
-      React.createElement(Row, {
-        title: t('settings.animScale.title'), desc: t('settings.animScale.desc'),
+      canScale ? React.createElement(Row, {
+        title: t('settings.animScale.title'), desc: t(prefs.animScale === 1 ? 'settings.animScale.full' : 'settings.animScale.desc'),
         children: React.createElement(Stepper, { min: 50, max: 100, step: 1, value: Math.round(prefs.animScale * 100), unit: '%', onChange: (v) => setPrefs({ animScale: v / 100 }) }),
+      }) : null,
+      React.createElement(CurveRow, {
+        titleKey: 'settings.animShiftCurve.title',
+        descKey: prefs.animBounce > 0 ? 'settings.animShiftCurve.rebound' : 'settings.animShiftCurve.desc',
+        value: prefs.animShiftCurve, bounce: prefs.animBounce, onChange: (next) => setPrefs({ animShiftCurve: next }),
       }),
-      React.createElement(CurveRow, { titleKey: 'settings.animShiftCurve.title', descKey: 'settings.animShiftCurve.desc', value: prefs.animShiftCurve, onChange: (next) => setPrefs({ animShiftCurve: next }) }),
       // The spring settle rides the position curve above, so it is listed with it:
       // it is the fraction of the travel the cards (and, in the whole-group shape,
       // the rail) slide PAST their seat before settling — see prefs.animBounce.
@@ -272,7 +279,10 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
         title: t('settings.animBounce.title'), desc: t('settings.animBounce.desc'),
         children: React.createElement(Stepper, { min: 0, max: Math.round(MAX_ANIM_BOUNCE * 100), step: 1, value: Math.round(prefs.animBounce * 100), unit: '%', onChange: (v) => setPrefs({ animBounce: v / 100 }) }),
       }),
-      React.createElement(CurveRow, { titleKey: 'settings.animCurve.title', descKey: 'settings.animCurve.desc', value: prefs.animCurve, onChange: (next) => setPrefs({ animCurve: next }) }),
+      canScale && prefs.animScale < 1 ? React.createElement(CurveRow, {
+        titleKey: 'settings.animCurve.title', descKey: 'settings.animCurve.desc',
+        value: prefs.animCurve, onChange: (next) => setPrefs({ animCurve: next }),
+      }) : null,
     ),
     // ── 与宿主界面 ────────────────────────────────────────────────────────────
     // This group holds what the rail changes OUTSIDE itself (the composer's
@@ -282,13 +292,18 @@ export function SettingsPanel({ controller }: { controller: WidgetsController })
     // `surfaces/add-panel.tsx`, so a row for it here configured nothing.
     React.createElement(Group, { title: t('settings.group.chat.title'), desc: t('settings.group.chat.desc') },
       React.createElement(Row, {
+        title: t('settings.streamLayout.title'), desc: t(reEnabled && prefs.streamLayout ? 'settings.streamLayout.reenabled' : 'settings.streamLayout.desc'),
+        children: React.createElement(Toggle, { title: t('settings.streamLayout.title'), checked: prefs.streamLayout, onChange: (next) => { setReEnabled(next); setPrefs({ streamLayout: next }) } }),
+      }),
+      React.createElement(Row, {
         title: t('settings.hideStatsLine.title'), desc: t('settings.hideStatsLine.desc'),
         children: React.createElement(Toggle, { title: t('settings.hideStatsLine.title'), checked: prefs.hideStatsLine, onChange: (next) => setPrefs({ hideStatsLine: next }) }),
       }),
     ),
     // The page's own floor: a two-click way back to the shipped appearance.
     // Scope is `settingsResetPatch()` — the rows above, not the installed cards.
-    React.createElement('div', { style: { flex: 'none', display: 'flex', justifyContent: 'flex-end', padding: '14px 0 4px' } },
+    React.createElement('div', { style: { flex: 'none', display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', padding: '14px 0 4px' } },
+      React.createElement('span', { className: 'dsx-set-head-desc' }, t('settings.reset.scope')),
       React.createElement('button', {
         type: 'button',
         className: 'dsx-btn' + (confirmReset ? ' dsx-btn-primary' : ''),

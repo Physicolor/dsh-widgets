@@ -276,20 +276,20 @@ export interface CacheTurn {
 
 /**
  * The `/api/widgets-cache-turns?session=<id>` payload: the WHOLE session's cache
- * hit rate per turn AND its landed compactions, both folded on the HOST from the
- * live session store's event log.
+ * hit rate per turn, its landed compactions and its settled tool calls, all folded
+ * on the HOST from the stored session log (`sessionPersistence`, the same source
+ * `/export` reads).
  *
  * WHY IT EXISTS: the client's transcript window is paginated (加载更多), and the
  * fold over `useChat().legacy.nodes` only sees the pages the reader has loaded —
  * so a long session shows a truncated history with no hint that earlier turns are
- * missing. The host holds the full log, so one answer here is complete. The same
- * pagination hid every compaction checkpoint older than the loaded tail page, so
- * the 上下文压缩 card counted 0 while the session had folded twice; `compactions`
- * is that same fold over the whole log.
+ * missing. The same pagination hid every compaction checkpoint older than the
+ * loaded tail page, so the 上下文压缩 card counted 0 while the session had folded
+ * twice, and it inflated nothing but a fraction of the 工具调用 card's calls.
  *
  * `available: false` is a legitimate answer (an old host without the route, or a
- * session this process does not hold), never a transport error: the cards then
- * fall back to their own loaded-window folds instead of blanking.
+ * session this process cannot read), never a transport error: the cards then fall
+ * back to their own loaded-window folds instead of blanking.
  */
 export interface CacheTurns {
   available: boolean
@@ -301,6 +301,10 @@ export interface CacheTurns {
   /** Every landed automatic compaction in the session log. Absent on an older
    *  host that predates this field — the card then folds its loaded window. */
   compactions?: CompactionSummary | null
+  /** Every settled tool call in the session log (count / distinct names /
+   *  failures). Absent on an older host that predates this field — the 工具调用
+   *  card then folds its loaded window, exactly like `compactions`. */
+  tools?: SessionToolFold | null
 }
 
 /**
@@ -734,6 +738,24 @@ export interface CompactionSummary {
 
 /** How many compaction events the fold keeps for the card's history rows. */
 export const COMPACTION_HISTORY = 5
+
+/**
+ * The tool-call fold over the WHOLE session log (the 工具调用 card's cumulative
+ * figures; `CacheTurns.tools` on the wire).
+ *
+ * Only the cumulative numbers ride this fold. `slowest` and `running` stay on the
+ * loaded window on purpose: they describe the call happening NOW or the worst
+ * call the reader can still see, and a whole-log slowest would be dominated by a
+ * two-minute image generation from yesterday.
+ */
+export interface SessionToolFold {
+  /** Every `tool/call` in the log. */
+  calls: number
+  /** Distinct tool names among those calls. */
+  tools: number
+  /** `tool/result` events the tool reported as errors. */
+  failures: number
+}
 
 /**
  * The model route a session is using — the `modelSelection` projection's own

@@ -28,11 +28,11 @@ shared file is how two contributions start colliding.
 
 ## A card that lives in its own plugin
 
-If your widget should not be merged here at all, ship it as a runtime unit instead:
-`registerExternalUnit()` applies the same rule list, and the offline review gate is
+Start with the [Steps per turn plugin](examples/steps-per-turn/). Keep the widget descriptor in `index.ts` and the plugin's named `apply` export in `client.ts`. The host must supply the same `dsh-widgets/client` module to both plugins.
 
 ```sh
-node scripts/validate-external-unit.mjs <unit-dir>
+node scripts/validate-external-unit.mjs examples/steps-per-turn
+pnpm run build:example
 ```
 
 See [`docs/workflow/10-third-party-units.md`](docs/workflow/10-third-party-units.md).
@@ -42,7 +42,7 @@ See [`docs/workflow/10-third-party-units.md`](docs/workflow/10-third-party-units
 ```sh
 pnpm check          # registry check + tsc, zero errors
 pnpm run build      # lib/ must exist before the CSS gate runs
-pnpm test           # all offline gates (G1–G14); every one must pass
+pnpm test           # run all offline checks listed by pnpm test:list
 ```
 
 - **Behaviour changes need a gate.** If you fix a rule the product depends on, add a small

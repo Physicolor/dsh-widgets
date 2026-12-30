@@ -21,18 +21,9 @@ import { fmtTokens, lastNDays, lastNDaysWeekly } from '../../client/lib/format'
  *     GitHub family) and labels them MAX/TOTAL. The type ladder is untouched — only
  *     the arrangement follows the tile.
  *
- * WHY 30 DAYS IS TWO DAYS PER BAR — this is arithmetic, not a style knob. `barsV`
- * lays columns out as `gap: 4px` (fixed) + a bar of 93% of the column, so at a 2×4
- * tile (318px of content) the bar width is decided entirely by the bar count:
- *
- *   bars   column = (318 − (n−1)·4) / n   bar = 93% of it
- *    30          6.7px                        6.3px   ← needles
- *    15         17.5px                       16.2px   ← the 2×2's own weight
- *     7         41.4px                       22.0px (renderer cap: 21 · scale)
- *
- * The 2×2 draws 7 bars of ~14.6px in its 134px box, so 15 bars (16.2px, the same
- * 94% ink rhythm) is the finest bucket that still reads like the 7-day card. One
- * day per bar over 30 days cannot: thirty columns are 6.3px by construction.
+ * The month uses 15 two-day buckets even on wide tiles. Changing the
+ * conversation width must not change the values a bar represents. The chart
+ * renderer sizes bars and spacing together for each available plot width.
  *
  * A two-day bar is labelled by the day it ENDS on, which keeps every corner label
  * a single short date (a `8.30–8.31` range overflows the card's padding) and keeps
@@ -48,7 +39,7 @@ import { fmtTokens, lastNDays, lastNDaysWeekly } from '../../client/lib/format'
 /** Days in each offered window. */
 const RANGES = { week: 7, month: 30 } as const
 
-/** Days folded into one bar, per window — see the bar-width table above. */
+/** Days folded into one bar, per window, independent of the tile's width. */
 function daysPerBar(days: number): number {
   return days === RANGES.month ? 2 : 1
 }

@@ -1,10 +1,9 @@
 /**
  * dsh-widgets — the rail magnification wave.
  *
- * Moved out of `client/index.ts` (Phase 2.4) unchanged. The component owns its
- * own interaction geometry (railElement / hitLayout / onCard / moveRailFocus /
- * leaveRail / nearSurface are all defined below), so the only things it takes
- * from its callers are the 25 props in `RailWaveProps`.
+ * RailWave owns hit testing, scrolling and the two layers. useWaveMotion
+ * updates transforms from the latest pointer sample without rendering the
+ * React tree for each mouse event.
  *
  * Motion model: ONE spring drives every slot — `displayed = 1 + (target - 1) * p`
  * where `target` is the pointer-live scale array and `p` the spring progress. Both
@@ -13,36 +12,17 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { WAVE_SPRING, springSettleMs, springValue } from '../../lib/morph-spring'
+import { useWaveMotion } from './use-wave-motion'
+import { createSummaryMotion } from './summary-motion'
 import type { WidgetRenderOut, WidgetSize } from '../../lib/contract/types'
 import { ANCHOR_FOLLOW, RAIL_ROW_SEAT, type WavePlace } from '../geometry'
 import { settingsGearIcon } from '../../render/icons'
 import { t } from '../../i18n'
 
-/* ── Enter-stall post-mortem (2026-09-20) ──
- *
- * The reported "the grow stutters on the way in, the shrink is smooth on the way
- * back" was attributed with the Long Animation Frame API
- * (scripts/diag-hover-loaf.cjs) to a paint-only frame — 51ms with ~0ms script and
- * ~1ms style/layout — and the isolation probe (scripts/diag-hover-isolate.cjs)
- * then pinned it on promoting the overlay's 15 slots into compositing layers on
- * the hover frame itself: the very same enter with the slots ALREADY promoted
- * stayed under 16ms with zero dropped frames (P4 = 63ms vs P5 = 16ms, real GPU;
- * headless/SwiftShader exaggerates every one of these numbers).
- *
- * The fix is therefore the PERMANENT `will-change: transform` on those slots
- * (see `slotStyle`) — not a raster prewarm and not the overlay's own
- * `will-change: opacity`: keeping the overlay painted at a low opacity instead
- * (0.001, which quantizes to 0 in 8-bit alpha, then 0.01) measured no better on
- * the GPU, and the prewarm flip almost never coincided with a real hover.
- *
- * Residual, accepted: the FIRST hover after the rail opens still pays ~65ms
- * (round 1 of scripts/diag-hover-enter.cjs, reproducible) because nothing has
- * ever been painted into those layers yet; both low-opacity veils and the old
- * prewarm flip failed to move it (veil made the first enter's p95 WORSE, 43ms vs
- * 14ms), so it is left as the one-off cost of opening the rail. Later hovers then
- * land in a 13–26ms p95 band (rounds 2–4), with an occasional ~50ms frame while a
- * card that was never magnified before is rasterized for the first time. ── */
+/* The overlay retains the 2026-09-20 transform hints. On a cold GPU
+ * profile layer promotion alone still left a first-raster stall. The
+ * continuous mode prepares one mounted tile per idle period. See
+ * docs/FIX-2026-12-26-motion.md for the controls and measurements. */
 
 /**
  * Right inset shared by the rail and its magnify overlay (must stay identical).
@@ -59,6 +39,10 @@ import { t } from '../../i18n'
  */
 /** Every rail-owned fixed layer reads this one variable (default set in the CSS). */
 const RAIL_RIGHT_VAR = 'var(--dsx-rail-right)'
+// Deck and body-level magnifier share a live origin below the summary.
+const RAIL_TOP = ANCHOR_FOLLOW
+  ? 'max(var(--dsx-rail-top, 0px), calc(anchor(--dsx-summary bottom, -10px) + 10px))'
+  : 'max(var(--dsx-rail-top, 0px), var(--dsx-summary-bottom, 0px))'
 
 /**
  * The class that hides a card the rail's viewport would cut in half
@@ -90,20 +74,6 @@ export const SLOT_CUT_CLASS = 'dsx-slot-cut'
  * armed behind the panel.
  */
 const OWN_PAINT = '.dsx-stats-rail, .dsx-magnify-layer'
-
-/**
- * How far the hover glow paints past the card it belongs to (px).
- *
- * This is the blur RADIUS of the hover `box-shadow` in rail.module.css
- * (`.dsx-slot-focused .dsx-stats-card` / `.dsx-stats-card-slot:hover
- * .dsx-stats-card` — both are `0 0 0 1px <blue>, 0 10px 28px <blue 26%>`), and it
- * has to be counted in `overhang` below: the overlay's `overflow: hidden` clips
- * at its own left edge, and without this term the leftmost 28px − `pad` of the
- * glow was sliced off with a hard vertical edge — measured 2026-10-02 at
- * 1578×1000, focused card left 1072.4 vs layer left 1060 (a 15.6px cut, the line
- * the user reported as "悬浮光效被截断"). Keep it equal to the blur in the CSS.
- */
-const GLOW_SPREAD = 28
 
 /* ── The wave's morph is a SPRING, computed per frame (see RailWave) ──
  *
@@ -145,11 +115,6 @@ const GLOW_SPREAD = 28
  */
 const SLOT_SPRING = '0.26s cubic-bezier(0.34, 1.36, 0.52, 1)'
 
-/**
- * Row-detent wheel scrolling (see RailWave's wheel effect): how many pixels of
- * accumulated wheel delta step one ROW, how long a pause ends a gesture, and the
- * tolerance used when asking whether the pointer is still on the surface.
- */
 /**
  * Row-detent wheel scrolling (see RailWave's wheel effect): how many pixels of a
  * PIXEL-mode wheel delta step one ROW, how long a pause ends a gesture, and the
@@ -260,15 +225,21 @@ interface RailMeasure {
   inset: number
 }
 
-const measureRail = (rail: HTMLDivElement): RailMeasure => {
+const measureRail = (rail: HTMLDivElement, moving: boolean): RailMeasure => {
   const box = rail.getBoundingClientRect()
+  const inset = readTopInset(rail)
+  const scrollTop = rail.scrollTop
+  // During the summary glide the viewport has its final position already.
+  // Hit-test the moving track, including the current wheel detent.
+  const deck = moving && rail.firstElementChild
+  const top = deck ? deck.getBoundingClientRect().top + scrollTop - inset : box.top
   return {
     left: box.left,
-    top: box.top,
+    top,
     clientWidth: rail.clientWidth,
     clientHeight: rail.clientHeight,
-    scrollTop: rail.scrollTop,
-    inset: readTopInset(rail),
+    scrollTop,
+    inset,
   }
 }
 
@@ -277,21 +248,9 @@ const REDUCE_MOTION = typeof window !== 'undefined' && typeof window.matchMedia 
   && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
- * The magnifying rail surface. The magnification wave is the ONLY part of the
- * rail that changes on a hover frame, so it lives in its own component: a
- * pointer move re-renders THIS component alone, and the static deck arrives as
- * an already-built `deck` element whose identity the parent keeps stable —React
- * bails out of that whole subtree instead of reconciling every card body, every
- * bridge-derived widget output and the always-mounted add panel 60 times a
- * second (measured 2026-09-13: 12.5ms p50 / 41.8ms p95 hover frames with the wave
- * inside the parent, vs 4.2ms idle).
- *
- * The enlarged copies are sized through `transform: scale()` with a top-right
- * origin rather than width/height: `placeCards` gives the focused box as
- * {top, right, w, h} with the box anchored to its right edge, which is exactly
- * what scaling the resting-size card around its top-right corner produces. Only
- * the compositor is involved per frame —no per-frame layout or repaint of seven
- * dense card subtrees.
+ * The prebuilt deck and card bodies retain their React identity while
+ * useWaveMotion updates the slot transforms. Scaling from the top right
+ * keeps the right edge aligned with the resting rail.
  */
 interface RailWaveProps {
   /** Prebuilt resting deck (identity-stable between pointer frames). */
@@ -353,6 +312,7 @@ interface RailWaveProps {
   /** true = the peak follows the pointer every frame; false = quantized wave. */
   active: boolean
   placeCards: (sc: number[]) => WavePlace[]
+  layoutAt: (x: number, y: number, progress: number, out?: WavePlace[]) => WavePlace[]
   scaleFor: (x: number, y: number) => number[]
   nearest: (v: number, pts: number[]) => number
   stepScale: (d: number) => number
@@ -423,8 +383,7 @@ interface RailWaveProps {
 }
 
 export function RailWave(props: RailWaveProps): React.ReactElement {
-  const { deck, cardBodies, railElRef, onAddClick, items, side, pad, railW, stackHeight, rows, deckH, paneH, topInset, lastRow, addRadius, active, placeCards, scaleFor, nearest, stepScale, xPts, yPts, addSlotFor, restLayout, restAdd, live, onScreen, covered, shiftX, columns, wholeCards } = props
-  const n = items.length
+  const { deck, cardBodies, railElRef, onAddClick, items, side, pad, railW, deckH, paneH, topInset, lastRow, addRadius, restLayout, restAdd, live, onScreen, covered, shiftX, columns, wholeCards } = props
   /**
    * The rail's scroll content = the deck + the TAIL (see the tail element's note).
    *
@@ -453,41 +412,18 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    */
   const lastRowRef = React.useRef(lastRow)
   lastRowRef.current = lastRow
-  // ---- Pointer focus. Realtime: the peak follows the pointer's 2D position
-  //      every frame; discrete: it is snapped onto a quantized grid (row/column
-  //      centres + midpoints) so the peak glides between cards and gaps.
-  const [focusY, setFocusY] = React.useState<number | null>(null)
-  const [focusX, setFocusX] = React.useState<number | null>(null)
-  /**
-   * Is the pointer on the widget surface? — the reveal switch for the 设置 tile
-   * (see the wrapper's note). A state, not a DOM write: enter/leave fire once per
-   * crossing, so a re-render here is free, and React then owns the class it sets.
-   */
-  const [surfaceHover, setSurfaceHover] = React.useState(false)
-  /**
-   * The morph progress, `0` at rest and `1` fully engaged — the `p` of
-   * `displayed = 1 + (target − 1) · p` (see the note above `SLOT_SPRING`).
-   *
-   * Written every frame while it is moving, by a spring whose TARGET is just
-   * "engaged or not". The pointer only ever changes `target`, never the curve, so
-   * moving the mouse mid-enter neither restarts nor interrupts anything.
-   */
-  const [morphP, setMorphP] = React.useState(0)
-  const morphRef = React.useRef({ p: 0, from: 0, to: 0, t0: 0, raf: 0 })
+  const wave = useWaveMotion(props, REDUCE_MOTION)
+  const { layerRef: magnifyLayerRef, state: motion, deckRef: deckWrapRef } = wave
+  const surfaceRef = React.useRef<HTMLDivElement | null>(null)
+  const setSurfaceHover = (over: boolean) => {
+    surfaceRef.current?.classList.toggle('dsx-surface-hover', over && onScreen && !covered)
+  }
   // Rail content scroll offset (px), synced to the fixed magnify overlay so it
   // tracks the scrolled deck instead of sitting at the rail's viewport top.
   const [railScrollTop, setRailScrollTop] = React.useState(0)
-  // Realtime magnification arming: the wave engages only once the pointer has
-  // actually hit a CARD (bare rail gaps must not trigger it), then stays engaged
-  // while the pointer crosses the gaps between cards, and disarms only when it
-  // leaves the rail.
-  const armedRef = React.useRef(false)
   // Last pointer position in rail-content coordinates, kept so a rail scroll
   // (which moves cards but not the mouse) re-targets the peak correctly.
   const lastClientXYRef = React.useRef<{ x: number; y: number } | null>(null)
-  const contentYRef = React.useRef<number | null>(null)
-  const contentXRef = React.useRef<number | null>(null)
-  const rafRef = React.useRef(0)
   /**
    * The rail element, resolved from the ref with a DOM fallback.
    *
@@ -525,11 +461,12 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    * idle-region rejection below. Nothing writes a decision from it while the
    * geometry is in flight — a transition re-arms measurement for its whole run.
    */
+  const summaryRef = React.useRef<ReturnType<typeof createSummaryMotion> | null>(null)
   const railMeasureRef = React.useRef<RailMeasure | null>(null)
   const railMeasure = (rail: HTMLDivElement): RailMeasure => {
     const cached = railMeasureRef.current
     if (cached !== null) return cached
-    const next = measureRail(rail)
+    const next = measureRail(rail, !!summaryRef.current?.moving())
     railMeasureRef.current = next
     return next
   }
@@ -600,11 +537,10 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     if (coveredRef.current) return false
     const rail = railElement()
     if (rail === null) return false
-    // The overlay is the painted surface exactly while `morph`: at rest it is
+    // The overlay is the painted surface while the wave is visible:  at rest it is
     // fully transparent and the static deck is what the user sees and touches.
-    const overlaid = morph
-    const layout = overlaid ? focusLayout : restLayout
-    const add = overlaid ? focusedAdd : restAdd
+    const layout = motion.current.visible ? motion.current.layout : restLayout
+    const add = motion.current.visible ? motion.current.add : restAdd
     // ONE measurement per pointer event when the caller has one (see `measureRail`).
     const m = measured ?? railMeasure(rail)
     const contentW = m.clientWidth - 2 * pad
@@ -631,9 +567,10 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
       if (cx >= left - t && cx <= right + t && cy >= c.top - t && cy <= c.top + c.h + t) return ownsPoint(clientX, clientY)
     }
     if (add !== null && !(band !== null && cutBy(band, { top: restAdd.top, h: side }))) {
-      const left = contentW - add.right - side
+      const size = motion.current.visible ? side * motion.current.addScale : side
+      const left = contentW - add.right - size
       const right = contentW - add.right
-      if (cx >= left - t && cx <= right + t && cy >= add.top - t && cy <= add.top + side + t) return ownsPoint(clientX, clientY)
+      if (cx >= left - t && cx <= right + t && cy >= add.top - t && cy <= add.top + size + t) return ownsPoint(clientX, clientY)
     }
     return false
   }
@@ -644,8 +581,8 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     // resolved and any that was live is dropped: without this the geometric oracle in `onCard`
     // finds a tile in the collapsed drawer's leftover boxes and the rail lights up over the
     // conversation. See the `onScreen` prop.
-    if (!onScreenRef.current || coveredRef.current) {
-      if (armedRef.current || focusX !== null || focusY !== null) leaveRail()
+    if (!live || !onScreenRef.current || coveredRef.current) {
+      if (motion.current.armed) wave.release()
       return
     }
     // ONE measurement for the whole pointer event: the peak's coordinate frame and
@@ -660,34 +597,15 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     // Deliberately NOT applied while armed, while a focus is live, or while the
     // spring is still returning: in those states the painted tiles are the MAGNIFIED
     // ones, which can reach past this box (the overlay's left overhang).
-    if (!armedRef.current && focusX === null && focusY === null && morphP <= 0.0005
+    if (!motion.current.armed && !motion.current.visible
       && (clientX < m.left - TILE_TOLERANCE - 1 || clientX > m.left + m.clientWidth + TILE_TOLERANCE + 1
         || clientY < m.top - TILE_TOLERANCE - 1 || clientY > m.top + m.clientHeight + TILE_TOLERANCE + 1)) {
       return
     }
-    contentXRef.current = clientX - m.left
-    // The peak's own Y, in the SAME measured frame as `onCard` — with one difference: the
-    // hit oracle works in SEAT space (`placeCards` seats a row at `RAIL_ROW_SEAT + row ·
-    // pitch`), while `scaleFor` centres it on `row · pitch + side/2`, so the wave's
-    // coordinate is the seat's less `RAIL_ROW_SEAT`.
-    //
-    // This read `- 2` for a long time, which was only right by accident: with the authored
-    // 4px inset it landed within 4px of the row centre (invisible at a 140px pitch), and
-    // under a co-tenant's push it put the PEAK one whole row below the pointer — the bell
-    // magnified a different card than the one the (fixed) oracle had just armed on. Both
-    // halves of the mapping must come from the same measured inset.
-    contentYRef.current = clientY - m.top - m.inset + m.scrollTop - RAIL_ROW_SEAT
-    if (onCard(clientX, clientY, m)) armedRef.current = true
-    if (!armedRef.current) return
-    if (rafRef.current) return
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = 0
-      // The pointer only writes the TARGET geometry. The engage/disengage curve is
-      // `morphP`, which this frame cannot disturb — moving the mouse mid-enter
-      // neither restarts nor interrupts it (see the note above `SLOT_SPRING`).
-      setFocusX(contentXRef.current)
-      setFocusY(contentYRef.current)
-    })
+    // Only arming needs hit-testing. Once armed, crossing a gap must keep
+    // following. Leave/occlusion and the idle timer revalidate the position.
+    if (!motion.current.armed && !onCard(clientX, clientY, m)) return
+    wave.aim(clientX - m.left - pad, clientY - m.top - m.inset + m.scrollTop - RAIL_ROW_SEAT)
   }
   // Re-target the peak when the rail scrolls without the pointer moving.
   const railScrollSync = (el: HTMLDivElement): void => {
@@ -725,60 +643,37 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    * <body> at z-index 26, a lit wave paints its cards OVER the panel that just opened.
    */
   const standDown = (): void => {
-    setFocusY(null); setFocusX(null)
-    armedRef.current = false
+    wave.reset()
     setSurfaceHover(false)
-    const st = morphRef.current
-    if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0 }
-    st.p = 0; st.from = 0; st.to = 0
-    setMorphP(0)
   }
   const standDownRef = React.useRef(standDown)
   standDownRef.current = standDown
-  React.useEffect(() => () => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current)
-    if (morphRef.current.raf) cancelAnimationFrame(morphRef.current.raf)
-  }, [])
   React.useEffect(() => {
     // The rail must be open AND on screen AND not covered for the wave to exist at all.
     if (live && onScreen && !covered) return
     standDownRef.current()
   }, [live, onScreen, covered])
-  /**
-   * The freshest `leaveRail` (defined far below, next to `nearSurface`, hence a ref).
-   */
-  const leaveRailRef = React.useRef<(x?: number, y?: number) => void>(() => {})
-  /**
-   * Re-check the pointer against the CURRENT geometry, and only ever RELEASE.
-   *
-   * The oracle runs on events, so it is blind to the third way a tile can stop being under
-   * the pointer: the tile moves and the pointer does not. Every layout change that moves the
-   * rail — a window resize, the sidebar swallowing it, a column/card-size switch, the deck's
-   * own reflow — re-seats the tiles while `lastClientXYRef` still holds the old position, and
-   * the wave stays lit over band that is now empty. This is the same defect family as the
-   * retired drawer and the covered rail; here it is the GEOMETRY that moved away.
-   *
-   * Deliberately release-only: arming on a layout change would light the wave up on its own,
-   * which is exactly the "synthesised enter" failure the window listener's note warns about.
-   * `railScrollSync` keeps its own (arming) re-target for real scrolling.
-   */
+  // Summary growth can replace the card under a stationary pointer. Re-aim
+  // only an existing wave, or release it if the pointer is now on the panel.
+  // Never arm on a layout event alone.
   const revalidate = (): void => {
-    if (!armedRef.current && focusX === null && focusY === null) return
+    if (!motion.current.armed) return
     const p = lastClientXYRef.current
     if (p === null) return
-    if (onScreenRef.current && !coveredRef.current && onCard(p.x, p.y)) return
-    leaveRailRef.current(p.x, p.y)
+    const rail = railElement()
+    if (!rail || !onCard(p.x, p.y)) {
+      wave.release()
+      return
+    }
+    moveRailFocus(p.x, p.y, rail)
   }
   const revalidateRef = React.useRef(revalidate)
   revalidateRef.current = revalidate
-  /**
-   * The deps are the scalars that move the tiles; `restLayout`/`focusLayout` are new arrays
-   * every render and cannot be tracked. Writes are guarded by `revalidate` itself (no arming
-   * pointer position ⇒ nothing to do), so a stable state costs one ref read per change.
-   */
+  // Invalidate before checking, including when only the content inset moves.
   React.useEffect(() => {
+    railMeasureRef.current = null
     revalidateRef.current()
-  }, [onScreen, covered, side, pad, columns, railW, shiftX])
+  }, [onScreen, covered, side, pad, columns, railW, shiftX, topInset])
   /**
    * A transition is the one layout change that moves the rail box WITHOUT a React render:
    * the swallow/anchor slide animates `.dsx-stats-rail` via `right`/`transform` (see
@@ -798,16 +693,8 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     const onTransition = (e: TransitionEvent): void => {
       const el = e.target
       if (!(el instanceof Element)) return
-      if (el.closest('.dsx-stats-rail, .dsx-stats-drawer') === null) return
-      // Only a transition of the boxes that CARRY the rail moves its measured
-      // rectangle (the drawer slide, the swallow's `right`, the zoom half). Hover
-      // transitions on descendants — cards, the add tile — are inside that box and
-      // run constantly while the wave is live; invalidating for them re-introduced
-      // the per-move measurement this cache exists to remove (measured 2026-10-20:
-      // 127 fresh records in one scrub). `revalidate` still runs for all of them,
-      // because a descendant moving IS a reason to re-check the armed tile.
-      if (el.matches('.dsx-stats-rail, .dsx-stats-drawer, .dsx-stats-drawer-zoom')) railMeasureRef.current = null
-      revalidateRef.current()
+      // Descendant glow transitions have no bearing on the rail's box.
+      if (el.matches('.dsx-stats-rail, .dsx-stats-drawer, .dsx-stats-drawer-zoom')) onLayout()
     }
     window.addEventListener('resize', onLayout, { passive: true })
     window.addEventListener('transitionrun', onTransition, true)
@@ -821,14 +708,6 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     }
   }, [])
   /**
-   * Every prop that re-seats the deck or moves the rail invalidates the cached
-   * measurement. `topInset` is in the list because a co-tenant's padding push moves
-   * the CONTENT without changing the rail's client box, so no observer below sees it.
-   */
-  React.useEffect(() => {
-    railMeasureRef.current = null
-  }, [side, pad, columns, railW, shiftX, topInset])
-  /**
    * The rail's own box can also change with no event of its own: the shell swaps the
    * header, the right column opens, a stylesheet flips. A ResizeObserver on the rail
    * plus a MutationObserver on its style/class covers both without polling.
@@ -837,9 +716,15 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     const rail = railElement()
     if (rail === null) return
     const forget = (): void => { railMeasureRef.current = null }
+    const motion = createSummaryMotion(rail, () => magnifyLayerRef.current,
+      () => onScreenRef.current && !coveredRef.current, forget, () => revalidateRef.current())
+    summaryRef.current = motion
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(forget)
+      ro = new ResizeObserver(() => {
+        forget()
+        if (!motion.resize()) revalidateRef.current()
+      })
       ro.observe(rail)
     }
     let mo: MutationObserver | null = null
@@ -848,110 +733,12 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
       mo.observe(rail, { attributes: true, attributeFilter: ['style', 'class'] })
     }
     return () => {
+      summaryRef.current = null
+      motion.dispose()
       if (ro !== null) ro.disconnect()
       if (mo !== null) mo.disconnect()
     }
   }, [])
-  // ---- Wave geometry (pure, recomputed per frame). ----
-  const engaged = focusX !== null && focusY !== null && armedRef.current
-  // Focus is in rail-content coordinates: rawX is the rail-box X minus the left
-  // padding (card cell centres are content-relative); rawY already is.
-  const rawX = (focusX ?? 0) - pad
-  const rawY = focusY ?? 0
-  /**
-   * The LIVE target: the scale every card would have if the wave were fully
-   * engaged right now. Updated on every render while engaged, and deliberately
-   * LEFT ALONE once the pointer is gone — the leave must animate away from the
-   * geometry that was on screen, not from the rest layout (a frozen-at-1 target
-   * would make `displayed = 1 + (1 − 1)·p` collapse to rest on the first frame).
-   */
-  const targetRef = React.useRef<number[]>(new Array(n).fill(1))
-  if (engaged && n > 0) {
-    targetRef.current = active ? scaleFor(rawX, rawY) : scaleFor(nearest(rawX, xPts), nearest(rawY, yPts))
-  }
-  const target = targetRef.current.length === n ? targetRef.current : new Array(n).fill(1)
-  // `p` = the spring's progress; 1 is the wave, 0 is the resting deck.
-  const p = n > 0 ? morphP : 0
-  const scaleArr = p === 1 ? target : target.map((v) => 1 + (v - 1) * p)
-  const focusLayout = placeCards(scaleArr)
-  const focusedAdd = addSlotFor(focusLayout)
-  /**
-   * Paint order for the overlay, in THREE TIERS — not by a continuous function of
-   * the scale, and not by a full ranking either.
-   *
-   * `zIndex = round((scale - 1) * 50)` changed on every slot on every frame, and a
-   * z-index change is a PAINT-ORDER change: it invalidates the property trees and
-   * re-layerizes the deck. Pinning it out of the stylesheet entirely
-   * (`--fix-zindex` in scripts/diag-sweep-jank.cjs) cut the slow frames from 111 to
-   * 80 in the same 20 s window, which is what this replaces.
-   *
-   * A full ranking was tried first and still churned (~925 z-index writes/s measured
-   * with scripts/diag-railsweepwrites.cjs): with a steep bell several cards sit just
-   * above the cut-off and swap order constantly while the pointer moves. Tiers cannot
-   * churn that way — the values only move when a card becomes the peak, or enters or
-   * leaves the magnified set.
-   *
-   * Nothing is lost visually: `placeCards` lays the scaled boxes out with `pad`
-   * spacing, so they do not overlap in the first place; the tiers only guarantee that
-   * the peak paints above the rest of the magnified set and that the magnified set
-   * paints above the resting cards. Ties fall back to DOM order, which is what the old
-   * equal-z case did too.
-   */
-  // A card counts as "magnified" for PAINT ORDER from 2% up, not from the first
-  // fraction of a percent: the bell is continuous, so a threshold at 1.001 lets the
-  // boundary cards of the influence radius flicker in and out of the tier on every
-  // frame (measured: 285 z-index writes/s with the 1.001 cut, on cards whose scale
-  // differs from 1 by well under a pixel). At 1.02 only cards that are visibly bigger
-  // are ranked, which is where stacking could ever be seen.
-  const Z_TIER_MIN_SCALE = 1.02
-  let peakIdx = -1
-  for (let i = 0; i < focusLayout.length; i++) {
-    if (peakIdx === -1 || focusLayout[i].s > focusLayout[peakIdx].s) peakIdx = i
-  }
-  const zTier = (i: number): number => {
-    if (focusLayout[i].s <= Z_TIER_MIN_SCALE) return 0
-    return i === peakIdx ? 2 : 1
-  }
-  const addCenter = { x: railW - 2 * pad - focusedAdd.right - side / 2, y: focusedAdd.top + side / 2 }
-  const addTarget = engaged && n > 0 ? stepScale(Math.hypot(addCenter.x - rawX, addCenter.y - rawY) / (side + pad)) : 1
-  const addScale = 1 + (addTarget - 1) * p
-  /**
-   * Drive `morphP` with WAVE_SPRING towards "engaged".
-   *
-   * ONE spring, ONE curve, either direction: engaging runs it 0 → 1, releasing
-   * runs the same formula back 1 → 0 from wherever it currently is (`from` is the
-   * live value, so an interrupted enter reverses without a jump). The pointer is
-   * not an input here at all — it only moves `target` — which is what keeps the
-   * motion continuous while the mouse keeps moving.
-   *
-   * A rAF loop rather than a transition or a timer: the value is written every
-   * frame, so a dropped frame costs a frame of progress and nothing else, and
-   * there is no "tween finished?" boundary to land on the wrong side of.
-   */
-  React.useEffect(() => {
-    const st = morphRef.current
-    const to = engaged ? 1 : 0
-    if (REDUCE_MOTION) {
-      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0 }
-      st.p = to; st.from = to; st.to = to
-      setMorphP(to)
-      return
-    }
-    if (Math.abs(to - st.p) < 0.0005) return
-    st.from = st.p
-    st.to = to
-    st.t0 = performance.now()
-    if (st.raf) return
-    const settleMs = springSettleMs(WAVE_SPRING)
-    const tick = (): void => {
-      const elapsed = performance.now() - st.t0
-      const done = elapsed >= settleMs
-      st.p = done ? st.to : st.from + (st.to - st.from) * springValue(elapsed, WAVE_SPRING)
-      setMorphP(st.p)
-      st.raf = done ? 0 : requestAnimationFrame(tick)
-    }
-    st.raf = requestAnimationFrame(tick)
-  }, [engaged])
   // Keep the rail's scroll ROW-ALIGNED across a layout change (a card-size tier
   // or a column step): the detents are `row · (side + gap)`, so after the pitch
   // moves the current offset must be pulled onto the new grid —otherwise the
@@ -967,53 +754,9 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     if (typeof rail.scrollTo === 'function') rail.scrollTo({ top, behavior: 'auto' })
     else rail.scrollTop = top
   }, [side, pad, columns])
-  // ---- Overlay lifetime: ONE continuous move, never a cross-fade ------------
-  // The magnified deck is a live SKELETON OF THE SAME CARDS: at rest its
-  // geometry is bit-identical to the static deck (scale 1, same top/right, same
-  // unit size), so the overlay can be swapped in and out at that instant with
-  // nothing visible. That is what makes the hover read as one continuous move
-  // (rest −wave −rest) instead of two decks fading against each other. There is
-  // no longer a settle/follow/return phase machine: the overlay is live while the
-  // wave is (engaged, or still springing home), and every frame of that is the
-  // same code path — the geometry is written from `scaleArr` above.
-  const morph = engaged || morphP > 0.0005
-  // (A "raster prewarm" used to live here: flip the overlay visible for 64ms,
-  // 140ms after the rail went idle, to keep its tree rasterized. It has been
-  // REMOVED — it is not what makes the enter cheap. It almost never coincided
-  // with a real hover, and measured on every enter the stall came back
-  // (scripts/diag-hover-enter.cjs, 2026-09-20). What actually fixes the enter is
-  // the permanent `will-change: transform` on the overlay slots; see the
-  // post-mortem above `WavePlace` and the note on `slotStyle`.)
-  /**
-   * The overlay card BODIES arrive as a prop, built by the parent at the resting
-   * unit and ALWAYS mounted while the rail is open.
-   *
-   * Two measured facts shaped this (1578脳1000, 15 cards, 2026-09-19):
-   *  - mounting the 15 card subtrees (charts, SVGs, legends) inside the fixed
-   *    overlay on the first hover frame cost ~93ms, while the leave —which only
-   *    tweens the already-mounted bodies —stayed under 27ms. That stall was the
-   *    "drops frames on the way in, smooth on the way back" asymmetry, and with a
-   *    lazy mount it came back on EVERY hover.
-   *  - re-creating the elements per frame was the other half: a realtime follow
-   *    produced ~580 DOM mutations per 400ms for no visual change, because the
-   *    card content depends only on `items` and `side`, never on the wave.
-   * So: mount eagerly and build them in the parent (which does NOT re-render on
-   * pointer moves, while this component does) —an idle RailWave re-renders
-   * nothing, a follow frame touches only the slot divs, and the enter is a pure
-   * opacity flip plus the geometry tween.
-   */
-  /** Last value written to --dsx-rail-scroll (see the guarded write below). */
-  const railScrollVarRef = React.useRef(-1)
-  // Render-body write (not an effect): the overlay's top offset reads this the
-  // moment React commits, so a rail scroll never trails by a frame. GUARDED on
-  // change: an unconditional setProperty on documentElement invalidates every
-  // dependent declaration, and during a hover follow this component re-renders
-  // every frame —a document-wide style recalc per frame for a variable that
-  // only moves when the rail actually scrolls.
-  if (railScrollVarRef.current !== railScrollTop) {
-    railScrollVarRef.current = railScrollTop
-    document.documentElement.style.setProperty('--dsx-rail-scroll', `${railScrollTop}px`)
-  }
+  // The scroll offset belongs only to the overlay. Updating a custom property
+  // on :root on every scroll used to invalidate the conversation as well.
+  const trackRef = React.useRef<HTMLDivElement | null>(null)
   // ---- Draw WHOLE cards only (prefs.wholeCards) -----------------------------
   /**
    * The rail's visible band, in DECK coordinates — the scrollport, exactly.
@@ -1063,7 +806,7 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     for (let i = 0; i < slots.length; i++) {
       const c = restLayout[i]
       if (c === undefined) continue
-      const cut = !wholeCards || cutBy(band, c)
+      const cut = wholeCards && cutBy(band, c)
       if (cut !== slots[i].classList.contains(SLOT_CUT_CLASS)) slots[i].classList.toggle(SLOT_CUT_CLASS, cut)
     }
     // The bottom tile is a component too (it is the 设置 entry point), so it obeys
@@ -1072,11 +815,10 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     // `lastRow`), which is what keeps it reachable instead of hidden for good.
     const tile = wrap.querySelector<HTMLElement>('.dsx-stats-add')
     if (tile !== null) {
-      const cut = !wholeCards || cutBy(band, { top: restAdd.top, h: side })
+      const cut = wholeCards && cutBy(band, { top: restAdd.top, h: side })
       if (cut !== tile.classList.contains(SLOT_CUT_CLASS)) tile.classList.toggle(SLOT_CUT_CLASS, cut)
     }
   }
-  const deckWrapRef = React.useRef<HTMLDivElement | null>(null)
   /** Fingerprint the whole-card cut was last computed from (see the effect below). */
   const lastCutKeyRef = React.useRef<number[]>([])
   /**
@@ -1186,13 +928,13 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
   }, [columns])
   /**
    * The overlay slots carry NO transition: every frame of the morph is written
-   * from `scaleArr` (spring progress × live target). `none` is also load-bearing
+   * by useWaveMotion (spring progress × live target). `none` is also load-bearing
    * — the overlay's slots share the `.dsx-stats-card-slot` class, whose CSS
    * transition belongs to the STATIC deck's re-seating, so leaving it in place
    * would re-introduce exactly the retargeting this design removes.
    */
   /**
-   * 鈹€鈹€ SCROLL GEOMETRY: the one place that decides how far the rail can travel 鈹€鈹€
+   * SCROLL GEOMETRY: the one place that decides how far the rail can travel.
    *
    * The deck's rows are seated at `rowTop(r) = 2 + r · pitch` (see placeCards), and
    * the rail's scroll range is `scrollContentH –clientH`. For every row to be
@@ -1206,7 +948,7 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    */
   const rail = React.createElement('div', {
     ref: railElRef,
-    className: 'dsx-stats-rail', style: { position: 'fixed', top: 'var(--dsx-rail-top,0px)', right: RAIL_RIGHT_VAR, bottom: 0, width: `${railW}px`, overflowY: 'auto', overflowX: 'visible', boxSizing: 'border-box', padding: `4px ${pad}px ${pad}px ${pad}px`, background: 'transparent', pointerEvents: 'auto', transform: `translateX(${shiftX}px)`, // Anchor mode must NOT ease `right`: the anchored value is re-resolved every
+    className: 'dsx-stats-rail', style: { position: 'fixed', top: RAIL_TOP, right: RAIL_RIGHT_VAR, bottom: 0, width: `${railW}px`, overflowY: 'auto', overflowX: 'visible', boxSizing: 'border-box', padding: `4px ${pad}px ${pad}px ${pad}px`, background: 'transparent', pointerEvents: 'auto', transform: `translateX(${shiftX}px)`, // Anchor mode must NOT ease `right`: the anchored value is re-resolved every
       // layout pass, and a `transition: right` would spend the whole animation
       // interpolating toward a target that keeps moving (measured: the rail
       // trailed the column by up to 600px for ~0.5s). `transform` IS eased: it
@@ -1223,14 +965,10 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     // A React handler here was a third identical call per move: three forced
     // rect+computed-style reads where one is enough (see `measureRail`).
     onScroll: (e: React.UIEvent<HTMLDivElement>) => {
-      // Write the overlay's scroll offset IMMEDIATELY (before React commits): the
-      // magnified cards ride this variable, and a render-delayed write would make
-      // them lag the deck by a frame during a scroll.
       const top = e.currentTarget.scrollTop
-      if (railScrollVarRef.current !== top) {
-        railScrollVarRef.current = top
-        document.documentElement.style.setProperty('--dsx-rail-scroll', `${top}px`)
-      }
+      const track = trackRef.current
+      if (track) track.style.transform = `translateY(${-top}px)`
+      railMeasureRef.current = null
       setRailScrollTop(top)
       railScrollSync(e.currentTarget)
     },
@@ -1247,7 +985,7 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
     // frame from rail-view (inline `transform`, its own clock — see
     // deck-cascade.ts), so the deck only needs the state for the reflow gate
     // above, which reads it through `deckPhaseRef`.
-    React.createElement('div', { ref: deckWrapRef, className: 'dsx-wave-deck' + (morph ? ' dsx-wave-on' : '') }, deck),
+    React.createElement('div', { ref: deckWrapRef, className: 'dsx-wave-deck' }, deck),
     // ── SCROLL TAIL: the room the LAST row needs in order to top out ──
     //
     // The rail's scroll range is `contentH − clientH`. `deckH` is the deck's own box
@@ -1270,37 +1008,9 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
   // being cut at the rail's left boundary, and the rail width (hence the
   // conversation column) never changes.
   //
-  // VERTICAL CLIP (2026-09-30, 0.2.0): the layer is a viewport-fixed box the SIZE
-  // OF THE RAIL's own box —`top: --dsx-rail-top`, `bottom: 0`, plus `overhang`
-  // on the LEFT only— and it now carries `overflow: hidden`, with the scrolled
-  // offset riding the inner deck (`top: ---dsx-rail-scroll`) instead of the
-  // layer's own `top`. Before that the layer's top was `rail-top − rail-scroll`
-  // with `overflow: visible`: scrolling the rail lifted the whole overlay box
-  // past the rail's top edge, and the cards that had scrolled out of the rail
-  // kept painting over the session header and the app's top menu bar (reported,
-  // and reproduced with scripts/diag-rail-stacking-20.cjs: at railScroll 320 the
-  // overlay's top was 88 − 320 = −232px, so card content owned the hit test at
-  // y = 2). The rail itself has always clipped that content —its own
-  // `overflow-y: auto` —so the overlay was the only surface that could escape.
-  // The LEFT overhang still paints, because it lives inside the layer's box
-  // (width `railW + overhang`, padding-left `pad + overhang`), not outside it.
-  // --dsx-rail-scroll pins the deck to the rail's scroll offset. Its right offset
-  // MUST be the same variable the rail uses (--dsx-rightbar-w): DSH 0.1.5's right
-  // sidebar never publishes --dsh-sidebar-width, so the old fallback left the
-  // overlay parked at the viewport edge —720px to the right of the rail, painting
-  // over the panel (measured 2026-09-13).
-  //
-  // INTERACTION (2026-09-19): while the morph is live the overlay is what the
-  // user SEES, so it must also be what the user touches. The layer itself stays
-  // pointer-events:none (so the rail underneath keeps receiving the pointer in
-  // the gaps and can drive/disengage the wave), but the magnified CARDS and the
-  // add button re-enable pointer events for themselves. Without this the
-  // interactive surface stayed the hidden resting deck: the blue hover outline
-  // landed on a card at its RESTING position while the painted card was
-  // somewhere else ("the UI does not match"), and the add button —a child of
-  // that hidden deck —could not be clicked at all once the wave was engaged
-  // (exactly the reported "only works if I hover it directly, without coming
-  // from a card above").
+  // The viewport clips vertically. The track holds the wheel translation
+  // and the independent summary shift. The overlay inherits pointer events
+  // as one surface, so magnified children stay actionable beyond the left edge.
   /**
    * The rail and the magnify overlay form ONE pointer surface, owned by a common
    * wrapper (below) —never by either child alone.
@@ -1319,7 +1029,6 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    * mousemove/mouseleave. Its children are both `position: fixed`, so the wrapper
    * adds no layout box of its own.
    */
-  const magnifyLayerRef = React.useRef<HTMLDivElement | null>(null)
   /**
    * Is (x, y) still on the widget surface? — the wave's disarm oracle.
    *
@@ -1339,13 +1048,8 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
   const nearSurface = (x: number, y: number): boolean => onCard(x, y)
   const leaveRail = (x?: number, y?: number): void => {
     if (typeof x === 'number' && typeof y === 'number' && nearSurface(x, y)) return
-    // Disengaging is only a state change: dropping `engaged` reverses the same
-    // spring from wherever it currently is, and the overlay stays live (morph)
-    // until it lands back on the rest layout and the static deck takes over.
-    armedRef.current = false
-    setFocusY(null); setFocusX(null)
+    wave.release()
   }
-  leaveRailRef.current = leaveRail
   /**
    * ── POINTER WATCHER: the wave can never outlive the hover ──
    *
@@ -1364,13 +1068,7 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    */
   React.useEffect(() => {
     let timer = 0
-    const check = (): void => {
-      if (!armedRef.current) return
-      const p = lastClientXYRef.current
-      if (p === null) return
-      if (nearSurface(p.x, p.y)) return
-      leaveRail(p.x, p.y)
-    }
+    const check = (): void => revalidateRef.current()
     const onMove = (e: MouseEvent): void => {
       const { clientX: x, clientY: y } = e
       lastClientXYRef.current = { x, y }
@@ -1382,22 +1080,21 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
       // `moveRailFocus` is a no-op unless the pointer is on a tile.
       const rail = railElRef.current
       if (rail !== null) moveFocusRef.current(x, y, rail)
-      if (!armedRef.current) return
+      if (!motion.current.armed) return
       // Debounce: the pointer pushes the release into the future by resetting the
       // timer, and the release always happens once it stops.
       window.clearTimeout(timer)
       timer = window.setTimeout(check, POINTER_LEAVE_MS)
     }
     window.addEventListener('mousemove', onMove, { capture: true, passive: true })
-    return () => { window.clearTimeout(timer); window.removeEventListener('mousemove', onMove, { capture: true }) }
-    // MOUNTED ONCE on purpose. With NO dependency array this effect re-registered the
-    // listener on every follow re-render, and its cleanup cleared the pending timer —
-    // so while the wave was live (a re-render per frame) the debounced release could
-    // never fire. That was the bug behind "it stays magnified": the safety net existed
-    // but was cancelled 60 times a second. The callbacks read refs, so a once-mounted
-    // closure still sees current state.
+    const blur = (): void => standDownRef.current()
+    window.addEventListener('blur', blur)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('mousemove', onMove, { capture: true })
+      window.removeEventListener('blur', blur)
+    }
   }, [])
-  const surfaceRef = React.useRef<HTMLDivElement | null>(null)
   /**
    * Wheel −ROW-DETENT scrolling.
    *
@@ -1617,177 +1314,43 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
       stopTween()
     }
   }, [side, pad])
-  /**
-   * The live region's left OVERHANG (px): how far the magnified deck reaches past
-   * the rail's own content box.
-   *
-   * The rail and the overlay are two boxes, but the pointer surface must be ONE
-   * CONTINUOUS REGION —a tree-based union is not enough, because a magnified
-   * card grows leftwards past the rail's box and the GAP between two such cards
-   * then resolves to whatever is underneath (the conversation), which ends the
-   * wave / restarts it as the pointer crosses back (reported 2026-09-19: "hovering
-   * exactly in the gap cancels the wave", "at the edge it flips big/small").
-   * The layer therefore widens its own hit box to cover the overhang while the
-   * morph is live, with the left padding compensated so the CARDS do not move.
-   */
-  /**
-   * Quantisation step for the hit box's left overhang (px).
-   *
-   * `overhang` feeds the magnify layer's WIDTH and its PADDING-LEFT, so every change
-   * re-lays-out the layer's whole subtree — 22 absolutely positioned slots — and it
-   * used to change on nearly every frame of a spring (measured 2026-09-29 with
-   * scripts/diag-railsweepwrites.cjs: padding 129/s + width 65/s during a scrub).
-   * Rounding UP to a step keeps the surface tight — at most 8px of extra left edge,
-   * inside the 7px `TILE_TOLERANCE` the hit oracle already grants around a painted
-   * tile — while making the write rare. Rounding up, never down: a hit box that is
-   * briefly smaller than the painted cards would drop the hover on the overhang.
-   */
-  const OVERHANG_STEP = 8
-  /**
-   * Gate on `morph` alone — NOT on `morph && engaged` (fixed 2026-10-01).
-   *
-   * `engaged` drops the moment the pointer leaves a tile, while the cards are
-   * still magnified and only spring back over the next ~250ms. With the overhang
-   * tied to `engaged`, the layer lost its left padding on that first frame while
-   * the cards were still ~25% wider than their seat: the leftmost magnified card
-   * was painted ~13px past the layer's box and `overflow: hidden` sliced that
-   * strip off — the reported "left-edge truncation when the highlight goes away"
-   * (measured with .tmp-diag-rail.cjs: layerW 238 → 198 and padLeft 64 → 24 on
-   * the frame the pointer left, with the card still 37px into the overhang).
-   * Recomputing it from the LIVE layout for the whole morph costs the same
-   * 8px-quantised writes the engage already pays.
-   *
-   * THREE terms, not one (fixed 2026-10-02, both after a full-session report of
-   * "左侧的截断效果仍然存在" on the glow and on the 设置 tile):
-   *
-   *   - `reachCards` — how far the magnified carDS paint past the content box.
-   *     The original term.
-   *   - `reachAdd` — the SETTINGS TILE. `addSlotFor` seats it one pitch to the
-   *     LEFT of the last row's leftmost card (and in the bottom-right fallback
-   *     otherwise), so it is a magnetised participant like any card, but it is
-   *     NOT in `items`/`focusLayout` — the old reduce therefore ignored it
-   *     entirely. With the tile in the leftmost column at magnify 1.4 its left
-   *     edge lands ~51px past the rail's left edge while the card-only overhang
-   *     is 0: the whole tile, dashed border included, was clipped away.
-   *   - `reachFocus + GLOW_SPREAD − pad` — the hover GLOW of the card under the
-   *     pointer only (the resting deck's copy is `visibility: hidden` for the
-   *     whole morph, so no other card paints a shadow). `GLOW_SPREAD` is the
-   *     shadow's blur radius; `pad` is the room the layer's own padding already
-   *     gives it.
-   *
-   * All three are folded into the SAME 8px-quantised expression, so the write
-   * budget is unchanged: the overhang still only moves when the quantised
-   * maximum does.
-   */
-  const reachCards = focusLayout.reduce((m, c, i) => Math.max(m, c.right + items[i].baseW * c.s), 0)
-  const reachAdd = focusedAdd.right + side * addScale
-  // Only the peak card (the one `.dsx-slot-focused` marks) paints the glow, and
-  // the render marks EVERY card within 0.0005 of the peak — same set here.
-  const peakScale = n > 0 ? focusLayout[peakIdx].s : 1
-  const reachFocus = engaged && peakScale > 1.001
-    ? focusLayout.reduce((m, c, i) => (c.s >= peakScale - 0.0005 ? Math.max(m, c.right + items[i].baseW * c.s) : m), 0)
-    : 0
-  const overhang = morph
-    ? Math.ceil(Math.max(0, Math.max(reachCards, reachAdd, reachFocus > 0 ? reachFocus + GLOW_SPREAD - pad : 0) - (railW - 2 * pad)) / OVERHANG_STEP) * OVERHANG_STEP
-    : 0
   const magnifyLayer = React.createElement('div', { key: '__magnify', ref: magnifyLayerRef,
-    // The CSS twin of the inline `covered` styles below (see rail.module.css). Same
-    // attribute name the drawer uses for its own yield rule, so one selector shape
-    // covers both boxes.
-    'data-yielded': covered ? '' : undefined, // The reveal class rides the layer too: it is portaled to <body>, so the
-    // surface wrapper is no longer its ancestor and the tile it mirrors would
-    // never see `dsx-surface-hover` (see the CSS note on the tile).
-    //
-    // `covered` suppresses it outright: the layer is portaled to <body> and carries z-index 26,
-    // so it is NOT inside the drawer an the drawer's own `[data-yielded]` rule cannot reach it
-    // (see the `covered` prop) — and at 26 it out-stacks the official right column, which means a
-    // live wave paints its cards straight OVER the panel the user just opened.
-    className: 'dsx-magnify-layer' + (!covered && (surfaceHover || morph) ? ' dsx-surface-hover' : ''), style: { position: 'fixed', top: 'var(--dsx-rail-top,0px)', right: RAIL_RIGHT_VAR, bottom: 0, width: `${railW + overhang}px`, boxSizing: 'border-box', padding: `4px ${pad}px ${pad}px ${pad + overhang}px`, // ABOVE the shell's overlay outlet (z-index 20): the enhancer's rounded
-    // center-column card lives there, and a magnified card that grows left of the
-    // rail is painted over the conversation — with a lower index that strip was
-    // covered by the card and read as a hard cut on the card's left edge
-    // (reproduced 2026-10-01 once the corrected budget made the rail wide enough
-    // for the overhang to reach the card). The settings panel is 30; this layer
-    // stays under it.
-    zIndex: 26, overflow: 'hidden', background: 'transparent', transform: `translateX(${shiftX}px)`, opacity: covered ? 0 : morph ? 1 : 0,
-    // While the wave is live the LAYER ITSELF is hit-capable, not just the cards:
-    // that is what covers the gaps between cards (and the strip the overhang
-    // opens up) so the pointer never falls through the surface mid-move. Covered, it must be
-    // hit-transparent as well, or it would swallow the panel's own clicks.
-    pointerEvents: covered ? 'none' : morph ? 'auto' : 'none',
-    // Keep the layer COMPOSITED across the idle−攍ive flip, so revealing it is a
-    // compositor property change instead of a fresh layer promotion.
-    //
-    // This hint is NOT the enter fix (it was tried as one and measured no better
-    // than nothing): the enter stall comes from promoting the 15 SLOTS, see the
-    // `will-change: transform` note on `slotStyle` and the post-mortem above
-    // `WavePlace`.
+    // The portal is outside the drawer's stacking context. It must yield
+    // immediately if the right sidebar takes this space mid-gesture.
+    'data-follow': props.active ? 'continuous' : 'snapped',
+    'data-yielded': covered || !onScreen ? '' : undefined,
+    className: 'dsx-magnify-layer',
+    style: { position: 'fixed', top: RAIL_TOP, right: RAIL_RIGHT_VAR, bottom: 0, width: `${railW}px`, boxSizing: 'border-box',
+    padding: `4px ${pad}px ${pad}px`,
+    // Clip whole rows vertically, but let transformed cards and their shadows
+    // extend to the left without resizing the layer on every pointer frame.
+    zIndex: 26, overflowX: 'visible', overflowY: 'clip', background: 'transparent', transform: `translateX(${shiftX}px)`,
+    // Keep the layer composited across the idle-to-live flip.
     willChange: 'opacity' } },
-    React.createElement('div', { key: '__mdeck', style: { position: 'relative', height: `${scrollContentH}px`, top: 'calc(-1 * var(--dsx-rail-scroll, 0px))' } },
-      (() => {
-        const peak = focusLayout.reduce((m, p) => Math.max(m, p.s), 1)
-        return focusLayout.map((c, idx) => {
+    React.createElement('div', { key: '__mdeck', ref: trackRef, style: { position: 'relative', height: `${scrollContentH}px` } },
+      restLayout.map((rest, idx) => {
         const it = items[idx]
         const baseW = it.baseW
-        // Resting-size box, scaled about its top-right corner: identical geometry
-        // to {top, right, w: baseW*s, h: side*s}, without re-laying-out the card.
-        //
-        // 2026-09-29 — THE PUSH IS NOW A TRANSFORM DELTA, NOT `top`/`right`.
-        // Measured with a devtools timeline during a fast 2-D scrub over the rail
-        // (scripts/diag-trace.cjs + scripts/diag-railsweepwrites.cjs): writing the
-        // moved geometry through `top`/`right` rewrote ~1700 LAYOUT properties per
-        // second (top 1048/s, right 689/s across the moving slots), and each frame
-        // paid for it — PrePaint + Layout + Paint + Layerize ≈ 7 ms/frame, main
-        // thread 80% busy, ~92 fps on a 240 Hz display, 98 dropped frames in 15 s.
-        // A layout property on a composited slot cannot ride the compositor; the
-        // same displacement expressed in `transform` can, so the slot's box is now
-        // pinned at its REST seat and the whole per-frame animation — the push the
-        // magnified neighbour causes AND the scale — is one transform write.
-        //
-        // The visual result is unchanged bit for bit: `right` is measured from the
-        // rail's right edge, so the slot's top-right corner sits at
-        // `contentW - right`, which makes the delta `rest.right - c.right` in X and
-        // `c.top - rest.top` in Y; `transform-origin: top right` then scales about
-        // exactly the corner the old code placed at `{top: c.top, right: c.right}`.
-        // Both halves of the motion come from the same `scaleArr`, so the push still
-        // glides with the scale instead of snapping (the failure the old comment
-        // warned about was a CSS transition on the transform alone — there is no
-        // transition here, every frame is written).
-        const rest = restLayout[idx] ?? { top: c.top, right: c.right, w: baseW, h: side }
-        const dx = rest.right - c.right
-        const dy = c.top - rest.top
-        const focused = engaged && peak > 1.001 && c.s >= peak - 0.0005
         // The same whole-card rule the resting deck applies, so engaging the wave
         // cannot resurrect a card the user was never shown: the overlay is a
         // SECOND set of nodes, and without this the half card would come back the
         // moment the pointer entered the rail.
         const cut = wholeCards && overlayBand !== null && cutBy(overlayBand, rest)
-        // `will-change: transform` is PERMANENT here, not gated on `morph`.
-        //
-        // Promoting these slots IS the enter's cost. Measured on the real GPU
-        // (scripts/diag-hover-isolate.cjs, 2026-09-20): a natural enter hit a 63ms
-        // frame, while the same enter with the slots already promoted stayed under
-        // 16ms with zero dropped frames (P4 vs P5). Gated on `morph`, Chrome has
-        // to build 15 compositing layers AND rasterize them inside the hover
-        // frame — the reported "grows with a stutter, shrinks smoothly".
-        //
-        // The old objection to a persistent hint (30 permanent layers across two
-        // decks, GPU memory) does not apply: only the OVERLAY's slots carry it,
-        // and the static deck stays unpromoted. Rail scrolling was re-measured
-        // with the hint resident (scripts/diag-rail-scroll-perf.cjs) and shows no
-        // regression (p95 28ms / 55 slow frames vs p95 30ms / 62 without it).
-        // `pointer-events: none` on the LAYER does not cover its children: a child that sets
-        // `auto` is hit-testable again, and these slots deliberately do (see below). So the
-        // covered case has to be spelled out here as well, or the invisible overlay would keep
-        // swallowing clicks meant for the official right panel.
-        const slotStyle = { position: 'absolute' as const, top: `${rest.top.toFixed(2)}px`, right: `${rest.right.toFixed(2)}px`, width: `${baseW}px`, height: `${side}px`, transformOrigin: 'top right', transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${c.s.toFixed(4)})`, transition: 'none', willChange: 'transform', zIndex: zTier(idx), pointerEvents: covered ? 'none' as const : morph ? 'auto' as const : 'none' as const }
+        // Retain the transform hint across pointer enters. Only the
+        // moving overlay needs one per slot.
+        // Pointer events are inherited from the layer to switch all slots in one operation.
+        const slotStyle = {
+          position: 'absolute' as const, top: `${rest.top.toFixed(2)}px`, right: `${rest.right.toFixed(2)}px`,
+          width: `${baseW}px`, height: `${side}px`, transformOrigin: 'top right',
+          transition: 'none', willChange: 'transform',
+        }
         return React.createElement('div', {
           // The INSTANCE key (`widget@size`), never `it.w.id`: the rail may hold
           // the same widget twice — 2x2 and 2x4 — and duplicate sibling keys make
           // React lose track of one of the old fibers, leaving its node mounted at
           // a stale seat. The resting deck carries the same fix (see rail-view).
           key: it.key,
-          className: 'dsx-stats-card-slot' + (focused ? ' dsx-slot-focused' : '') + (cut ? ` ${SLOT_CUT_CLASS}` : ''),
+          className: 'dsx-stats-card-slot' + (cut ? ` ${SLOT_CUT_CLASS}` : ''),
           style: slotStyle,
         },
           // Always mounted (see `cardBodies`): the slot div carries the wave
@@ -1795,15 +1358,18 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
           // transform, so nothing is rebuilt per frame.
           cardBodies[idx],
         )
-        })
-      })(),
-      // Mirror the add button at its WAVE position (focusedAdd), scaled by its own
-      // wave factor —it displaces with the magnified deck like a card. It is the
-      // ONLY add button reachable while the wave is live (the deck's copy is
-      // visibility:hidden), so it carries the real click handler. Same
-      // transform-delta treatment as the slots above: `restAdd` is the seat, the
-      // per-frame displacement rides the transform.
-      React.createElement('button', { key: '__add', type: 'button', className: 'dsx-stats-add' + (tileCut ? ` ${SLOT_CUT_CLASS}` : ''), 'aria-label': t('ui.rail.addAria'), tabIndex: morph && !covered ? 0 : -1, onClick: onAddClick, style: { position: 'absolute', top: `${restAdd.top.toFixed(2)}px`, right: `${restAdd.right.toFixed(2)}px`, width: `${side}px`, height: `${side}px`, borderRadius: `${addRadius}px`, transformOrigin: 'top right', transform: `translate3d(${(restAdd.right - focusedAdd.right).toFixed(2)}px, ${(focusedAdd.top - restAdd.top).toFixed(2)}px, 0) scale(${addScale.toFixed(4)})`, transition: 'none', willChange: 'transform', zIndex: 30, pointerEvents: covered ? 'none' as const : morph ? 'auto' as const : 'none' as const } },
+      }),
+      // The settings tile follows the same transform as the rest of the deck.
+      React.createElement('button', {
+        key: '__add', type: 'button', className: 'dsx-stats-add' + (tileCut ? ` ${SLOT_CUT_CLASS}` : ''),
+        'aria-label': t('ui.rail.addAria'), tabIndex: -1, onClick: onAddClick,
+        style: {
+          position: 'absolute', top: `${restAdd.top.toFixed(2)}px`, right: `${restAdd.right.toFixed(2)}px`,
+          width: `${side}px`, height: `${side}px`, borderRadius: `${addRadius}px`,
+          transformOrigin: 'top right', transition: 'none', willChange: 'transform',
+          zIndex: 30,
+        },
+      },
         React.createElement('span', { className: 'dsx-stats-add-icon' }, settingsGearIcon(20)),
         React.createElement('span', { className: 'dsx-stats-add-label' }, t('ui.rail.addLabel')),
       ),
@@ -1824,20 +1390,15 @@ export function RailWave(props: RailWaveProps): React.ReactElement {
    * Three things follow, all handled above: the pointer over a magnified card is
    * tracked by the window listener (`moveFocusRef`), a leave is decided by the
    * same listener's geometric check rather than by this wrapper's mouseleave, and
-   * `morph` reveals the tile as well as `surfaceHover` does.
+   * the settings tile remains available on the active layer.
    */
   return React.createElement('div', {
     key: '__surface',
     ref: surfaceRef,
     'data-dsx-surface': '',
-    // `dsx-surface-hover` reveals the 设置 tile (see the CSS note): the tile is
-    // the deck's LAST element and would otherwise hold a visible cell of the rail
-    // all the time. Enter/leave are React's synthesised pair, so they fire once
-    // per crossing rather than per frame — the wave's own per-frame work rides
-    // `onMouseMove` and stays untouched. `morph` counts as hovering too, because
-    // while the wave is live the pointer is on the portaled overlay, outside this
-    // wrapper's subtree. A covered rail is not hovering anything of ours.
-    className: 'dsx-surface' + (!covered && (surfaceHover || morph) ? ' dsx-surface-hover' : ''),
+    // The wrapper owns the idle settings tile, and the portaled layer
+    // keeps its own reveal class until the last release frame.
+    className: 'dsx-surface',
     style: { display: 'contents' },
     // No onMouseMove: the once-mounted window listener drives `moveRailFocus` for
     // EVERY pointer move — including over the portaled overlay, which is outside

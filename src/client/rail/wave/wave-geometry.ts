@@ -39,6 +39,7 @@ export interface WaveGeometry {
   stepScale: (d: number) => number
   scaleFor: (fx: number, fy: number) => number[]
   placeCards: (sc: number[]) => RailPlace[]
+  layoutAt: (x: number, y: number, progress: number, out?: RailPlace[]) => RailPlace[]
   nearest: (v: number, pts: number[]) => number
   xPts: number[]
   yPts: number[]
@@ -47,15 +48,9 @@ export interface WaveGeometry {
 
 export function createWaveGeometry(input: WaveGeometryInput): WaveGeometry {
   const { items, side, pad, columns, railW, multi, magnify, realTime } = input
-      // Dock-style magnification, following the authoritative macOS Dock
-      // algorithm (see LikhithSP/MacOS-Web-Simulator Dock.jsx):
-      //   - scale is a DISCRETE STEP of the distance from the hovered card
-      //     {d0: peak, d1, d2, — none} —a steep bell, NOT a flat gaussian, so
-      //     neighbours barely grow while the hovered card is clearly the peak.
-      //   - the hovered card is HARD-MAX by construction (d=0 returns the peak).
-      //   - cards are sized through LAYOUT (width/height change, neighbours make
-      //     room via cumulative top), not transform —so the right edge stays
-      //     pinned to the rail right and the gap between cards is constant.
+      // The motion driver translates/scales the fixed slots to these boxes.
+      // Both modes use the same falloff. Snapped input measures from the
+      // resting seats. Continuous input also follows the displaced boxes.
       const restCenter = (i: number): number => i * (side + pad) + side / 2
       const peakScale = magnify
       // Continuous falling bell, scaled relative to the peak so the curve keeps
@@ -81,13 +76,13 @@ export function createWaveGeometry(input: WaveGeometryInput): WaveGeometry {
       const baseWOf = (i: number): number => items[i].baseW
       const rowIndexOf: number[] = []
       const colIndexOf: number[] = []
+      const rowItems: number[][] = [[]]
       const n = items.length
       // --- assign cards to rows (P2 packing, no gaps) ---
       if (n > 0) {
         if (multi) {
           // Row LISTS, not just a used-cell counter: the 3-column rounding rule
           // below has to re-seat a card that is already placed.
-          const rowItems: number[][] = [[]]
           const rowUsed = (r: number): number => rowItems[r].reduce((sum, k) => sum + spanOf(k), 0)
           const place = (i: number, allowRound: boolean): void => {
             const sp = spanOf(i)
@@ -140,17 +135,19 @@ export function createWaveGeometry(input: WaveGeometryInput): WaveGeometry {
       // distance to a focus point (rail-content coords). Both modes reuse this so
       // the posture (right-edge anchored) is identical and the right edge stays
       // flush with the rail regardless of mode.
-      //  - Stepless (`active`):   focus = the pointer's live coordinates.
+      //  - Stepless uses layoutAt below to compensate for the displaced seats.
       //  - Discrete (`!active`):  focus = the pointer coordinates SNAPPED onto a
       //    discrete grid —the row/column centres plus the midpoints between each
       //    adjacent pair (rows −2·rows– Y points, cols −2·cols– X points).
-      //    The 0.2s tween then glides the peak between those grid points.
+      //    Keep the same centres and half steps when the pointer is snapped.
       const cellW = side + pad
       const rowH = side + pad
       const scaleFor = (fx: number, fy: number): number[] => {
         const out = new Array(n).fill(1)
         for (let i = 0; i < n; i++) {
-          const cxi = multi ? (colIndexOf[i] + spanOf(i) / 2) * cellW : 0
+          // A partially filled row is right-aligned. Its logical column
+          // alone cannot locate the visible card (especially a lone last tile).
+          const cxi = multi ? railW - 2 * pad - staticLayout[i].right - baseWOf(i) / 2 : 0
           const cyi = multi ? rowIndexOf[i] * rowH + side / 2 : restCenter(i)
           const d = multi ? Math.hypot(cxi - fx, cyi - fy) : Math.abs(fy - cyi)
           out[i] = stepScale(d / (side + pad))
@@ -166,8 +163,8 @@ export function createWaveGeometry(input: WaveGeometryInput): WaveGeometry {
       }
       const xPts: number[] = []
       for (let cIdx = 0; cIdx < columns; cIdx++) {
-        xPts.push(cIdx * cellW + cellW / 2)
-        if (cIdx < columns - 1) xPts.push((cIdx + 0.5) * cellW + cellW / 2)
+        xPts.push(cIdx * cellW + side / 2)
+        if (cIdx < columns - 1) xPts.push((cIdx + 0.5) * cellW + side / 2)
       }
       const nearest = (v: number, pts: number[]): number => {
         let best = pts[0] ?? 0
@@ -195,11 +192,12 @@ export function createWaveGeometry(input: WaveGeometryInput): WaveGeometry {
               for (let r = 0; r < rows; r++) { rowTopAcc[r] = acc; acc += rowHAcc[r] + pad }
             }
             for (let r = rows - 1; r >= 0; r--) {
-              const inRow: number[] = []
-              for (let i = 0; i < n; i++) if (rowIndexOf[i] === r) inRow.push(i)
-              inRow.sort((a, b) => colIndexOf[b] - colIndexOf[a])
+              // Packing already stored the row in left-to-right order.
+              // Avoid searching and sorting every row on every mouse frame.
+              const inRow = rowItems[r]
               let colRight = 0
-              for (const i of inRow) {
+              for (let j = inRow.length - 1; j >= 0; j--) {
+                const i = inRow[j]
                 const w = baseWOf(i) * sc[i]
                 place[i] = { s: sc[i], top: rowTopAcc[r], right: colRight, w, h: side * sc[i] }
                 colRight += w + pad
@@ -219,6 +217,56 @@ export function createWaveGeometry(input: WaveGeometryInput): WaveGeometry {
       // The live magnification reflow is RailWave's fixed overlay, which escapes
       // the rail's scroll-clip box and rides the same placeCards().
       const staticLayout = placeCards(new Array(n).fill(1))
+      // At rest a wide card covers two grid cells. Its responsive centre is
+      // the segment between the two cell centres. Measure the two axes from
+      // that segment, then round the diagonal join within the available gap.
+      // A point over a corner should not favour an adjacent, narrower card.
+      const cornerBand = Math.min(side * .16, pad * 1.5)
+      const contentWidth = railW - 2 * pad
+      const spans = multi ? rowItems : items.map((_, index) => [index])
+      const passes = magnify <= 1.1 ? 3 : magnify <= 1.25 ? 4 : 5
+      // Fit each card in the order that determines its actual anchor. Earlier
+      // rows have already pushed the next one down, and the right neighbour
+      // has already pushed this card left. Only the card's own size is left
+      // to solve. Start from rest every time, so a reversal never inherits
+      // the previous pointer's displacement or depends on the refresh rate.
+      const layoutAt: WaveGeometry['layoutAt'] = (fx, fy, progress, out = []) => {
+        if (magnify === 1 || progress === 0) return staticLayout
+        out.length = n
+        let top = 0
+        for (const row of spans) {
+          let right = 0, highest = 0
+          const y = fy - top
+          for (let j = row.length - 1; j >= 0; j--) {
+            const i = row[j]
+            const x = contentWidth - fx - right
+            const base = multi ? baseWOf(i) : side
+            let scale = 1
+            for (let pass = 0; pass < passes; pass++) {
+              const half = side * scale * .5
+              const dx = multi ? Math.max(0, half - x, x - base * scale + half) : 0
+              const dy = Math.abs(y - half)
+              const band = Math.min(cornerBand, (dx + dy) * .5)
+              const join = band - Math.abs(dx - dy)
+              const d = Math.max(dx, dy) + (join > 0 ? join * join / (4 * band) : 0)
+              const next = 1 + (stepScale(d / cellW) - 1) * progress
+              if (next === scale) break
+              scale = next
+            }
+            const box = out[i] ?? (out[i] = { s: 1, top: 0, right: 0, w: 0, h: 0 })
+            box.s = scale
+            box.right = right
+            box.top = top + 2
+            box.w = base * scale
+            box.h = side * scale
+            right += box.w + pad
+            highest = Math.max(highest, box.h)
+          }
+          top += highest + pad
+        }
+        return out
+      }
+
       // Deck height is the STATIC reflow bottom (the rail content never grows
       // while magnifying —growth is painted by the fixed overlay), so the add
       // button and scroll height stay fixed at the resting grid.
@@ -270,5 +318,5 @@ const addSlotFor = (layout: Array<{ s: number; top: number; right: number; w: nu
   return { top: bottom + pad, right: 0 }
 }
 
-  return { rows, active, deckBottom, staticLayout, stepScale, scaleFor, placeCards, nearest, xPts, yPts, addSlotFor }
+  return { rows, active, deckBottom, staticLayout, stepScale, scaleFor, placeCards, layoutAt, nearest, xPts, yPts, addSlotFor }
 }

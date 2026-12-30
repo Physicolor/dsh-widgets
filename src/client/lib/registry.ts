@@ -41,7 +41,7 @@ import { hasSource, sourceIds, useRuntimeMeta } from '../data/sources'
 export { DEFAULT_INSTALLED, STATS_WIDGET_IDS }
 
 /** Every widget the runtime serves: built-ins first, then third-party units in
- *  registration order. MUTATED IN PLACE by {@link registerExternalUnit}. */
+ *  order of (manifest.order, id). MUTATED IN PLACE by {@link registerExternalUnit}. */
 export const WIDGETS: Widget[] = BUILTIN_WIDGETS.slice()
 
 /** Every valid instance key (`<id>@<size>`), in the same order. Live. */
@@ -118,12 +118,27 @@ export function registerExternalUnit(unit: ExternalWidgetUnit): () => void {
     throw new Error(`[dsh-widgets] third-party unit rejected:\n  - ${errors.join('\n  - ')}`)
   }
   const { manifest, widget } = unit
-  externals.push(unit)
-  WIDGETS.push(widget)
-  for (const key of instancesOf(widget)) {
-    ALL_INSTANCES.push(key)
-    if (!ALL_IDS.includes(widget.id)) ALL_IDS.push(widget.id)
+  // Keep the built-in order and make external ordering independent of
+  // which browser bundle finished loading first.
+  const index = externals.findIndex(({ manifest: other }) =>
+    (other.order ?? 1000) > (manifest.order ?? 1000) ||
+    ((other.order ?? 1000) === (manifest.order ?? 1000) && other.id > manifest.id))
+  const at = index === -1 ? externals.length : index
+  const localeKeys = { zh: Object.keys(manifest.locale?.zh ?? {}), en: Object.keys(manifest.locale?.en ?? {}) }
+  for (const loc of ['zh', 'en'] as const) {
+    for (const k of localeKeys[loc]) {
+      if (Object.hasOwn(WIDGET_LOCALES[loc], k)) throw new Error(`[dsh-widgets] R8 duplicate locale key ${k}`)
+    }
   }
+  // Preserve the order in all three projections, even if plugins load
+  // out of order or a preceding widget owns two different sizes.
+  const instanceAt = externals.slice(0, at).reduce(
+    (index, e) => index + sizesOf(e.widget).length, BUILTIN_INSTANCES.length)
+  const keys = instancesOf(widget)
+  externals.splice(at, 0, unit)
+  WIDGETS.splice(BUILTIN_WIDGETS.length + at, 0, widget)
+  ALL_IDS.splice(BUILTIN_IDS.length + at, 0, widget.id)
+  ALL_INSTANCES.splice(instanceAt, 0, ...keys)
   WIDGET_RUNTIME[widget.id] = {
     source: manifest.source,
     skeleton: manifest.skeleton as WidgetRuntimeMeta['skeleton'],
@@ -140,15 +155,16 @@ export function registerExternalUnit(unit: ExternalWidgetUnit): () => void {
     if (at !== -1) externals.splice(at, 1)
     const wi = WIDGETS.indexOf(widget)
     if (wi !== -1) WIDGETS.splice(wi, 1)
-    for (const key of instancesOf(widget)) {
+    for (const key of keys) {
       const ki = ALL_INSTANCES.indexOf(key)
       if (ki !== -1) ALL_INSTANCES.splice(ki, 1)
     }
     const ai = ALL_IDS.indexOf(widget.id)
     if (ai !== -1) ALL_IDS.splice(ai, 1)
     delete WIDGET_RUNTIME[widget.id]
-    // Locale keys are left in place: another unit may legitimately share a family
-    // key, and a stale string is harmless where a missing one renders a raw key.
+    for (const loc of ['zh', 'en'] as const) {
+      for (const k of localeKeys[loc]) delete WIDGET_LOCALES[loc][k]
+    }
     notify()
   }
 }

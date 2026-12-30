@@ -85,7 +85,7 @@
  * comes straight back when the panel retreats (the attribute is dropped), so
  * nothing about the drawer's state changes; `[data-yielded]` only decides
  * whether it is on stage. */
-body:has(.dsx-stats-drawer[data-yielded]) .dsx-stats-addpanel.open {
+body:has(> :where(.dsx-stats-drawer-layer) > .dsx-stats-drawer[data-yielded]) .dsx-stats-addpanel.open {
   transform: translateX(calc(100% + 40px));
 }
 .dsx-stats-addpanel-resize {

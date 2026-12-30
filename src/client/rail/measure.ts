@@ -16,7 +16,7 @@
  * `prefs` is a LIVE binding, hence `getPrefs()` at the point of use.
  */
 
-import { ANCHOR_FOLLOW, RAIL_BOX_INSET, RailSpace, applyRailRight, clearRailTop, invalidateRailMetrics, noteRailTop, predictRailBudget, readColumnWidth, readRailBudget, resolveRailLayout, resolveRailSpace } from './geometry'
+import { ANCHOR_FOLLOW, RAIL_BOX_INSET, RailSpace, applyRailRight, chatMeasureHost, clearRailTop, invalidateRailMetrics, noteRailTop, predictRailBudget, readColumnWidth, readRailBudget, resolveRailLayout, resolveRailSpace } from './geometry'
 import { type Prefs } from '../runtime/prefs'
 
 /** What the measurement layer needs from the composition root. */
@@ -31,7 +31,7 @@ export interface RailMeasureDeps {
   getDrawerEl: () => HTMLDivElement | null
   /** Rebuild + publish the bridge snapshot. */
   emit: () => void
-  /** Subscribe to the bridge (the width watcher runs on every emit). */
+  /** Subscribe to changes in layout, preferences or the mounted session. */
   subscribe: (fn: () => void) => () => void
 }
 
@@ -87,7 +87,16 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
    * an element twice is a no-op) and self-heals whenever the shell or the
    * conversation root is re-created.
    */
-  const observedEls = new Set<Element>()
+  const observedEls = new WeakSet<Element>()
+  let summary: HTMLElement | null = null
+
+  // Older browsers cannot anchor a fixed box to the native summary. Only
+  // read its box on mount/resize, never when the pointer moves.
+  function syncSummary(): void {
+    if (ANCHOR_FOLLOW) return
+    const rect = summary?.getBoundingClientRect()
+    setVar('--dsx-summary-bottom', rect && rect.height > 0 ? `${Math.ceil(rect.bottom) + 10}px` : '0px')
+  }
   /**
    * Cached handle for the official right-bar column —the single element the
    * hot path needs. The rail syncs at animation cadence while the shell eases
@@ -137,9 +146,14 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
    * during a push the transcript scroller resizes in the same batch, so that path
    * is usually NOT taken and a prediction hung off it would never run.
    */
-  function noteRightbarMoved(): void {
+  function noteRightbarMoved(width: number): void {
+    // A closing panel's *target* width may have been applied at the start
+    // of the slide. When the actual panel disappears the same budget can
+    // finally be uncovered. Do not wait for the next widget data refresh.
+    const crossedEdge = (width > 0) !== ((entryRightbarW ?? lastRightbarW) > 0)
     const predicted = predictRailBudget()
-    if (predicted !== null) updateRailBudget(predicted)
+    if (crossedEdge) updateRailBudget(width === 0 ? readRailBudget() : predicted ?? readRailBudget(), true)
+    else if (predicted !== null) updateRailBudget(predicted)
     scheduleBudgetRefresh()
   }
   /**
@@ -212,9 +226,9 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
    * numbers by tens of percent between rounds, so treat them as an order of
    * magnitude, not an assertion.
    */
-  function updateRailBudget(next = readRailBudget()): void {
+  function updateRailBudget(next = readRailBudget(), coverageChanged = false): void {
     const current = getRailBudget()
-    if (current >= 0 && Math.abs(next - current) < 8) return
+    if (!coverageChanged && current >= 0 && Math.abs(next - current) < 8) return
     setRailBudget(next)
     // Apply the yield to the DOM directly, not only through React: during the
     // track animation React's commit can land ~100ms late (the main thread is
@@ -243,7 +257,7 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
       }
     }
     const key = spaceKey(space)
-    if (key === lastSpaceKey) return
+    if (!coverageChanged && key === lastSpaceKey) return
     lastSpaceKey = key
     emit()
   }
@@ -280,7 +294,7 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
   let dragColumnW = 0
   function readMeasure(): number {
     // Typed as HTMLElement: the inline custom property is read off `.style` below.
-    const host = document.querySelector<HTMLElement>('[data-phase]')
+    const host = chatMeasureHost()
     if (host === null) return -1
     // The handle writes `--dsh-chat-user-width` INLINE on this element on every
     // frame of a drag. Reading the inline style costs no style resolution, while
@@ -351,8 +365,8 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
   let widthHandleArmed = false
   let pointerHeld = false
   function syncWidthWatching(): void {
-    const attr = document.querySelector('[data-width-handle][data-dragging]') !== null
-    const dragging = pointerHeld && (widthHandleArmed || attr)
+    const dragging = pointerHeld && (widthHandleArmed ||
+      document.querySelector('[data-width-handle][data-dragging]') !== null)
     if (dragging === widthWatching) return
     widthWatching = dragging
     if (dragging) watchWidth()
@@ -393,8 +407,31 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
       document.documentElement.classList.remove('dsx-syncing')
     }, 160)
   }
+  // Mark just the seat belonging to an overlay view (e.g. Trajectory).
+  // A descendant :has(...) > seat rule on the scroller made Chromium
+  // reconsider the full transcript on every inserted message element.
+  const overlaySeat = 'data-dsx-overlay-seat'
+  function syncOverlaySeats(): void {
+    for (const view of document.querySelectorAll('[data-conversation-content][data-conversation-variant="main"]')) {
+      view.toggleAttribute('data-dsx-has-probe', !!view.querySelector('[data-session-panel-probe]'))
+    }
+    for (const seat of document.querySelectorAll('[data-conversation-scroll] > [data-composer-seat]')) {
+      const overlay = seat.parentElement?.querySelector('[data-conversation-composer-overlay]')
+      seat.toggleAttribute(overlaySeat, !!overlay)
+    }
+  }
+
   function observeMeasured(): void {
     if (!ro) return
+    if (!ANCHOR_FOLLOW) {
+      const next = document.querySelector<HTMLElement>('[data-content-phase="active"] [data-chat-aside] [data-session-panel]')
+      if (next !== summary) {
+        if (summary) ro.unobserve(summary)
+        summary = next
+        if (summary) ro.observe(summary)
+        syncSummary()
+      }
+    }
     // `[class$="_header"]` is the OPAQUE session header itself (bg white, z 21). The
     // `data-slot="conversation.session.header"` wrapper above it is `display: contents`,
     // and a ResizeObserver NEVER reports a boxless target — so observing only the slot
@@ -640,26 +677,30 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
     // only be cleared by switching sessions again). Re-bind as soon as the shell
     // inserts ELEMENT nodes; text-node churn (the streaming transcript) is ignored,
     // and the work is coalesced to one pass per frame.
+    syncOverlaySeats()
+    let rebindFrame = 0
     if (typeof MutationObserver !== 'undefined') {
-      let rebindPending = false
       shellMo = new MutationObserver((records) => {
-        if (rebindPending) return
+        if (rebindFrame) return
         for (const record of records) {
-          for (const list of [record.addedNodes, record.removedNodes]) {
-            for (const node of list) {
-              if (node.nodeType !== 1) continue
-              rebindPending = true
-              window.requestAnimationFrame(() => {
-                rebindPending = false
-                observeMeasured()
-                scheduleMeasure()
-              })
-              return
-            }
-          }
+          // Message streaming and widget chart refreshes never replace a
+          // shell anchor. Ignore these before looking for any overlay seats.
+          if (record.target instanceof Element && record.target.closest('[data-chat-flow], .dsx-stats-rail, .dsx-magnify-layer')) continue
+          if (record.type !== 'attributes' &&
+            !Array.from(record.addedNodes).some(node => node.nodeType === 1) &&
+            !Array.from(record.removedNodes).some(node => node.nodeType === 1)) continue
+          rebindFrame = window.requestAnimationFrame(() => {
+            rebindFrame = 0
+            syncOverlaySeats()
+            observeMeasured()
+            scheduleMeasure()
+          })
+          return
         }
       })
-      shellMo.observe(document.body, { childList: true, subtree: true })
+      shellMo.observe(document.body, {
+        childList: true, subtree: true, attributeFilter: ['data-conversation-composer-overlay'],
+      })
     }
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
@@ -680,7 +721,8 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
             vertical = true
           }
         }
-        if (width !== undefined && width !== lastRightbarW) noteRightbarMoved()
+        if (summary && vertical) syncSummary()
+        if (width !== undefined && width !== entryRightbarW) noteRightbarMoved(width)
         scheduleMeasure(width, width !== undefined && !vertical)
       })
       // Bind to whatever the shell currently has; the lazy re-bind inside
@@ -702,6 +744,9 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
       lastSpaceKey = ''
       if (ro) ro.disconnect()
       if (shellMo) { shellMo.disconnect(); shellMo = null }
+      if (rebindFrame) cancelAnimationFrame(rebindFrame)
+      for (const seat of document.querySelectorAll(`[${overlaySeat}]`)) seat.removeAttribute(overlaySeat)
+      for (const view of document.querySelectorAll('[data-dsx-has-probe]')) view.removeAttribute('data-dsx-has-probe')
       sub()
       if (syncTimer !== 0) window.clearTimeout(syncTimer)
       if (verticalTimer !== 0) window.clearTimeout(verticalTimer)
@@ -723,6 +768,8 @@ export function createRailMeasure(deps: RailMeasureDeps): RailMeasure {
       // (owner report 2026-10-04). A stale-but-real anchor is a pixel or two off at
       // worst; a missing one is a full-page-top jump. The next install overwrites
       // it on the first pass.
+      summary = null
+      document.documentElement.style.removeProperty('--dsx-summary-bottom')
       document.documentElement.style.removeProperty('--dsx-input-bottom')
       document.documentElement.style.removeProperty('--dsx-rightbar-w')
       clearRailTop()

@@ -18,7 +18,7 @@
  * render snapshot covers widgets, not the scheduler. It is deliberately free of
  * React/DOM so plain `node` can run it (see scripts/tsconfig.contract.json).
  */
-import { activeAdapters, adapterFor, instancesFor, makeTick, sourceIds } from '../../src/client/data/sources'
+import { activeAdapters, adapterFor, instancesFor, makeTick, sourceIds, useRuntimeMeta } from '../../src/client/data/sources'
 import type { Prefs } from '../../src/client/runtime/prefs'
 
 /** A minimal Prefs-shaped object; only the fields the rules read are meaningful. */
@@ -44,8 +44,11 @@ expect('an installed sys card polls the sys family', ids(['sys-cpu@2x2']), ['sys
 expect('an installed cc card polls cc + the scoped day map', ids(['cc-windows@2x2']), ['cc', 'cc-daily', 'usage-daily'])
 expect('session-cost declares source cc AND reads the price table', ids(['session-cost@2x2']), ['cc', 'cc-daily', 'pricing', 'usage-daily'])
 expect('two families on the rail share one poller each', ids(['usage-rings@2x2', 'cc-windows@2x2', 'cache@2x2']), ['cc', 'cc-daily', 'usage', 'usage-daily'])
-// Both readers of the whole-session fold: the cache line AND the compaction
-// counter, which has the same pagination blind spot (see family/session/adapter.ts).
+// Whole-session counters must work even if only one consumer is installed.
+for (const key of ['tool@2x2','task-timer@2x2','harness-board@2x4']) {
+  expect(key+' alone requests the whole session', ids([key]), ['cache-turns'])
+}
+expect('several whole-session readers share one source', ids(['context@2x2','tool@2x2','cache-trend@2x2']), ['cache-turns'])
 expect('a context card polls the whole-session fold', ids(['context@2x2']), ['cache-turns'])
 expect('a cache-trend card polls the whole-session fold', ids(['cache-trend@2x2']), ['cache-turns'])
 
@@ -79,6 +82,12 @@ expect('github polls every 10 minutes', pollMs('github', ['github-board@2x2']), 
 // ── 5. the registry itself ───────────────────────────────────────────────────
 expect('every source id is unique and non-empty', sourceIds().filter((id, i, all) => all.indexOf(id) !== i || id === ''), [])
 expect('every adapter declares a host module', activeAdapters(prefs(['sys-cpu@2x2', 'usage-rings@2x2', 'cc-windows@2x2', 'github-board@2x2', 'session-cost@2x2'])).every((a) => typeof a.host === 'string' && a.host !== ''), true)
+
+// Adapters with extra consumer rules must also honor a directly declared
+// source in an external widget. Override the harness-local map last.
+useRuntimeMeta({ 'external-fold':{source:'cache-turns'}, 'external-day':{source:'usage-daily'} })
+expect('external widget can declare a source with named consumers', ids(['external-fold@2x2']), ['cache-turns'])
+expect('external widget can declare a source with family consumers', ids(['external-day@2x2']), ['usage-daily'])
 
 console.log(`\n[source-resolution] ${failures.length === 0 ? 'PASS' : `FAIL — ${failures.length} check(s)`}`)
 process.exit(failures.length === 0 ? 0 : 1)

@@ -21,7 +21,7 @@
  *   node scripts/verify-published-types.mjs          # requires lib/types (build first)
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -48,11 +48,19 @@ writeFileSync(join(SCRATCH, 'consumer.ts'), [
   '',
 ].join('\n'), 'utf8')
 
+// Exercise the public widget entry exactly as an independent consumer
+// would. A missing named export is a consumer error, not a .d.ts error.
+mkdirSync(join(SCRATCH, 'example'))
+for (const file of ['client.ts', 'index.ts', 'manifest.json']) {
+  copyFileSync(join(ROOT, 'examples', 'steps-per-turn', file), join(SCRATCH, 'example', file))
+}
+
 writeFileSync(join(SCRATCH, 'tsconfig.json'), `${JSON.stringify({
   compilerOptions: {
     target: 'ES2022',
     module: 'ESNext',
     moduleResolution: 'Bundler',
+    resolveJsonModule: true,
     lib: ['ES2022', 'DOM', 'DOM.Iterable'],
     strict: true,
     noEmit: true,
@@ -60,22 +68,22 @@ writeFileSync(join(SCRATCH, 'tsconfig.json'), `${JSON.stringify({
     jsx: 'react-jsx',
     types: [],
   },
-  include: ['consumer.ts'],
+  include: ['consumer.ts', 'example/*.ts'],
 }, null, 2)}\n`, 'utf8')
 
 const run = spawnSync(process.execPath, [TSC, '-p', join(SCRATCH, 'tsconfig.json')], { cwd: SCRATCH, encoding: 'utf8' })
 const text = `${run.stdout ?? ''}${run.stderr ?? ''}`
 const diagnostics = text.split('\n').filter((l) => /error TS\d+/.test(l))
-const ours = diagnostics.filter((l) => /dsh-widgets[\\/]lib[\\/]types/.test(l))
+const ours = diagnostics.filter((l) => /dsh-widgets[\\/]lib[\\/]types/.test(l) || /(?:^|[\\/])(?:consumer\.ts|example[\\/](?:client|index)\.ts)\(/.test(l))
 const foreign = diagnostics.filter((l) => !ours.includes(l))
 
-console.log(`[published-types] consumer compiled ${diagnostics.length} diagnostic(s): ${ours.length} in our declarations, ${foreign.length} elsewhere`)
+console.log(`[published-types] consumer compiled ${diagnostics.length} diagnostic(s): ${ours.length} in our declarations or example, ${foreign.length} elsewhere`)
 for (const line of ours.slice(0, 10)) console.error(`  OUR  ${line.trim()}`)
 for (const line of foreign.slice(0, 5)) console.log(`  dep  ${line.trim()}`)
 
 rmSync(SCRATCH, { recursive: true, force: true })
-if (ours.length > 0) {
+if (ours.length > 0 || (run.status !== 0 && diagnostics.length === 0)) {
   console.error('[published-types] FAIL — a consumer cannot use the published declarations')
   process.exit(1)
 }
-console.log('[published-types] PASS — both entries resolve through package.json `exports` with zero diagnostics in our .d.ts')
+console.log('[published-types] PASS — both entries resolve through package.json `exports` and the standalone widget type-checks')

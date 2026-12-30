@@ -18,16 +18,14 @@
  * (--dsx-rightbar-w + a frozen tween) is only the fallback for browsers without
  * anchor positioning. See RAIL_RIGHT in index.ts. */
 @supports (anchor-name: --dsx-center) {
-  /* Official seam first: the conversation host carries `data-phase` and shares
-     the center column's box exactly (measured: both [280,1120,840,800]). The
-     hashed column class stays as the fallback for a shell whose conversation
-     root is renamed, selected only when that seam is absent so exactly one
-     element ever owns the anchor name. */
+  /* Resolve the active conversation first, with the old column as a
+     separate anchor fallback (tokens.module.css). A negated :has on body
+     here invalidated the whole conversation on every DOM insertion. */
   [data-phase='active'] {
     anchor-name: --dsx-center;
   }
-  body:not(:has([data-phase='active'])) [class$='_centerCol'] {
-    anchor-name: --dsx-center;
+  [class$='_centerCol']:not([data-phase='active']) {
+    anchor-name: --dsx-legacy-center;
   }
   /* The settings drawer's `right` USED to live here, because it is a rail-owned
      sibling layer riding the same variable. It moved to panel.module.css: this
@@ -122,6 +120,28 @@ html.dsx-fold-inset [data-conversation-scroll] {
   transition: none !important;
 }
 
+/* DSH 0.3 positions its aside by undoing the chat inset. Padding only
+   the scroller narrows the official fit probe, which undocks the panel.
+   Give both the host and the scroller one shared width. */
+body.dsx-stats-active [data-conversation-content][data-conversation-variant='main'][data-dsx-has-probe] {
+  /* The host resolves its reserve against the available margins. Using
+     the raw reserve here would hold a narrow window in docked mode. */
+  --dsx-chat-claim: max(var(--dsx-rail-w, 0px), var(--dsh-chat-end-inset-resolved, 0px));
+  --dsh-chat-end-inset: var(--dsx-chat-claim);
+}
+
+/* Follow the live panel, not the fading remnant. The plugin's anchor
+   drops at the start of exit, without changing the host's own animation. */
+[data-conversation-content][data-content-phase='active'] [data-chat-aside] [data-session-panel]:not([data-session-panel-motion='exit']) {
+  anchor-name: --dsx-summary;
+}
+
+/* Keep native scrolling and composer clearance. Long task lists must
+   leave space for complete cards below. */
+body.dsx-stats-active [data-chat-aside] [data-session-panel] {
+  max-height: min(38dvh, calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px));
+}
+
 body.dsx-stats-active [data-conversation-scroll] {
   /* The claim is computed in JS from the product's own transcript measure
      (column − measure, published by ui-conversation as
@@ -129,32 +149,17 @@ body.dsx-stats-active [data-conversation-scroll] {
      readRailBudget in index.ts). It is therefore NEVER larger than the margin
      the measure leaves over, which is why this rule needs no !important: the
      rail cannot squeeze the reading column, it can only be collapsed. */
-  padding-right: var(--dsx-rail-w, 0px);
+  padding-right: var(--dsx-chat-claim, var(--dsx-rail-w, 0px));
 }
 
-/* Trajectory/overlay tab alignment: the official product anchors the
-   composer seat with absolute positioning against the scroll body's PADDING
-   box (see ConversationRoot.module.css `.scrollBody:has([data-conversation-composer-overlay]) >
-   .composerSeat { right: var(--dsh-scrollbar-width) }`), so — unlike the Chat
-   seat, which is sticky inside the CONTENT box and automatically yields to the
-   padding above — it does NOT see [data-conversation-scroll]'s padding-right
-   and would span the full padding box, sliding the composer stack right over
-   the rail by the whole rail width. Give that overlay seat back the rail width
-   in its `right`, exactly the way it already gives back `--dsh-scrollbar-width`
-   for the Chat gutter gap. This fires only under BOTH conditions (rail active
-   AND a composer overlay present), so no-rail and Chat states stay untouched.
-   `body`+`:has` raise specificity past the official composed rule regardless of
-   sheet order; `left`/`bottom` are left to the official rule. */
-body.dsx-stats-active
-[data-conversation-scroll]:has([data-conversation-composer-overlay])
-> [data-composer-seat] {
-  right: calc(var(--dsh-scrollbar-width) + var(--dsx-rail-w, 0px));
+/* Trajectory seats are absolute. The sticky Chat seat already respects
+   scroller padding. measure.ts distinguishes the two on view changes so
+   inserting a message cannot invalidate a :has(...) > seat selector. */
+body.dsx-stats-active [data-conversation-scroll] > [data-composer-seat][data-dsx-overlay-seat] {
+  right: calc(var(--dsh-scrollbar-width) + var(--dsx-chat-claim, var(--dsx-rail-w, 0px)));
 }
 
-/* Match the scroll body's padding-right transition (above) so the overlay seat
-   glides in lockstep instead of snapping while the rail opens/closes. */
-[data-conversation-scroll]:has([data-conversation-composer-overlay])
-> [data-composer-seat] {
+[data-conversation-scroll] > [data-composer-seat][data-dsx-overlay-seat] {
   transition: right var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
@@ -267,11 +272,24 @@ html:not([style*='--dsx-rail-top']) .dsx-stats-addpanel {
       z-index at all), so a wave engaged while the panel opened painted its
       magnified cards straight OVER the panel.
 
-   RailWave now applies `covered` to the layer inline, and mirrors it onto a
-   `data-yielded` attribute of the layer's own (fed by `RailSpace.swallowed`, so it
-   is true exactly while the panel owns the space — the drawer's attribute of the
-   same name comes from `space.yielded` and flips sooner). This rule is the second
-   line of defence, so the layer cannot outlive the yield through any other path. */
+   Inherit pointer handling from the surface, including in card gaps.
+   Only the visible layer can receive events. */
+.dsx-magnify-layer {
+  pointer-events: none;
+  opacity: 0;
+}
+/* Below one alpha step. Only the tile being prepared and previous tiles
+   can raster. Entering the surface overrides both rules immediately. */
+.dsx-magnify-layer[data-preparing]:not(.dsx-surface-hover):not([data-yielded]) {
+  opacity: .0001;
+}
+.dsx-magnify-layer[data-preparing]:not(.dsx-surface-hover) .dsx-stats-card-slot:not([data-primed]) {
+  visibility: hidden;
+}
+.dsx-magnify-layer.dsx-surface-hover:not([data-yielded]) {
+  pointer-events: auto;
+  opacity: 1;
+}
 .dsx-magnify-layer[data-yielded] {
   visibility: hidden !important;
   pointer-events: none !important;
@@ -301,6 +319,11 @@ html:not([style*='--dsx-rail-top']) .dsx-stats-addpanel {
  *
  * The compositing hint the fold needs is NOT here: it is scoped to the open drawer by the
  * `:not([data-retired])` rule below, together with the measurement that justifies it. */
+/* A single scrolling track for summary movement. The individual resting
+   slots can still demote between folds. */
+.dsx-stats-drawer:not([data-retired]):not([data-no-room]) .dsx-wave-deck {
+  will-change: transform;
+}
 .dsx-wave-deck .dsx-stats-card-slot {
   transform-origin: top right;
 }
@@ -355,9 +378,6 @@ html:not([style*='--dsx-rail-top']) .dsx-stats-addpanel {
  * for the whole open state. The 2026-10-03 numbers stay in the record because they
  * are why the fold never went back to per-frame inline writes without a layer.
  */
-.dsx-stats-card-slot .dsx-stats-card {
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
-}
 
 /* Static-deck visibility while the magnification overlay is live.
    NOT a cross-fade: the overlay is pixel-identical to this deck at rest (same
@@ -498,21 +518,38 @@ body.dsx-stats-no-session .dsx-stats-drawer .dsx-stats-add {
 @media (prefers-reduced-motion: reduce) {
   .dsx-wave-run .dsx-stats-card-slot { animation: none; }
 }
-/* The magnified overlay paints its own copy of the card, and that copy cannot
-   use :hover (the layer is pointer-events:none — the pointer stays on the rail).
-   Without this the blue hover outline vanished the moment the wave engaged, so
-   the card you are pointing at was the only one with no hover feedback. */
-.dsx-slot-focused .dsx-stats-card {
-  border-color: var(--dsw-alias-state-business-primary);
+/* Fade one pre-painted edge. Interpolating the shadow's blur and color
+   repainted the entire card throughout each 180 ms hover transition. Put
+   this on the slot because the actual card clips its own contents. */
+.dsx-stats-card-slot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: var(--dsx-rail-radius);
   box-shadow:
+    inset 0 0 0 1px var(--dsw-alias-state-business-primary),
     0 0 0 1px var(--dsw-alias-state-business-primary),
     0 10px 28px color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
+  opacity: 0;
+  transition: opacity 0.18s ease;
 }
-.dsx-stats-card-slot:hover .dsx-stats-card {
-  border-color: var(--dsw-alias-state-business-primary);
-  box-shadow:
-    0 0 0 1px var(--dsw-alias-state-business-primary),
-    0 10px 28px color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
+.dsx-stats-card-slot:has(> .dsx-squircle)::after {
+  corner-shape: squircle;
+}
+.dsx-wave-deck .dsx-stats-card-slot:hover::after,
+.dsx-magnify-layer[data-follow='snapped'] .dsx-stats-card-slot:hover::after,
+.dsx-stats-card-slot.dsx-slot-focused::after {
+  opacity: 1;
+}
+/* A fast pass can cross four cards in the old 180ms edge fade. The current
+   peak gets the edge on the same frame as its lift, with no trailing glow. */
+.dsx-magnify-layer[data-follow='continuous'] .dsx-stats-card-slot::after {
+  will-change: opacity;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsx-stats-card-slot::after { transition: none; }
 }
 .dsx-stats-resize {
   /* edge glow must not get swallowed under a raised sibling */

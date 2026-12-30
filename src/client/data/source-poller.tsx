@@ -22,7 +22,7 @@
 import * as React from 'react'
 import type { BridgeState } from '../runtime/bridge'
 import type { Prefs } from '../runtime/prefs'
-import type { SourceAdapter, SourceAnswer, SourceEffect, TickReason } from './source-contract'
+import type { SourceAdapter, SourceAnswer, TickReason } from './source-contract'
 import { makeTick } from './sources'
 
 /** What the poller needs from the composition root that owns the bridge. */
@@ -54,7 +54,10 @@ export function createSourcePoller(deps: SourcePollerDeps): (props: SourcePoller
     // The retry timer (one pending per source) and the previous turn state, both
     // refs because they must survive re-renders without re-triggering the effect.
     const retryRef = React.useRef<number | null>(null)
-    const prevRunning = React.useRef(running)
+    // A turn transition should not cancel an unrelated machine or account
+    // request whose schedule does not ask for a new answer at settle.
+    const turnRunning = adapter.schedule.settle === true && running
+    const prevRunning = React.useRef(turnRunning)
     // The live props for callbacks that outlive this render (timers, retries).
     const live = React.useRef({ running, railOpen })
     live.current = { running, railOpen }
@@ -81,52 +84,49 @@ export function createSourcePoller(deps: SourcePollerDeps): (props: SourcePoller
         live.current.railOpen,
         Date.now(),
       )
-      /** Fire every pull of this adapter for one tick, in parallel. */
+      // Each effect owns its requests. On a session/configuration change,
+      // abort them and also guard already-resolved responses before applying
+      // any adapter side effects (history, retries or ready flags).
+      const controller = new AbortController()
+      const { signal } = controller
+      let sequence = 0
+      const accepted = new Map<string, number>()
       const tick = (reason: TickReason): void => {
-        const pulls = adapter.pulls(currentTick(reason))
-        if (pulls.length === 0) return
-        let resolved = false
-        const applyEffect = (effect: SourceEffect | null): void => {
-          if (effect === null) return
-          if (effect.patch !== undefined) setState(effect.patch)
-          if (effect.resolved === true) resolved = true
-          // STALE-WHILE-DEGRADED: one extra look, one pending retry per source
-          // (the adapter asks; the shell owns the bookkeeping).
-          if (effect.retryInMs !== undefined && retryRef.current === null) {
-            retryRef.current = window.setTimeout(() => {
-              retryRef.current = null
-              tick('poll')
-            }, effect.retryInMs)
+        if (signal.aborted) return
+        const start = currentTick(reason)
+        if (adapter.deps && adapter.deps(start) !== depsSig) return
+        const request = ++sequence
+        for (const pull of adapter.pulls(start)) {
+          const apply = (answer: SourceAnswer): void => {
+            if (signal.aborted || (accepted.get(pull.url) ?? 0) > request) return
+            const now = currentTick(reason)
+            if (adapter.deps && adapter.deps(now) !== depsSig) return
+            const effect = pull.apply(answer, now)
+            if (!effect) return
+            accepted.set(pull.url, request)
+            const ready = effect.resolved ? statusPatch(getState(), adapter.id) : {}
+            if (effect.patch || ready.sources) setState({ ...effect.patch, ...ready })
+            if (effect.retryInMs !== undefined && retryRef.current === null) {
+              retryRef.current = window.setTimeout(() => {
+                retryRef.current = null
+                tick('poll')
+              }, effect.retryInMs)
+            }
           }
-        }
-        for (const pull of pulls) {
-          void fetch(pull.url)
-            .then(async (res) => {
-              const payload: unknown = await res.json().catch(() => null)
-              applyEffect(pull.apply({ ok: res.ok, status: res.status, payload }, currentTick(reason)))
-            })
-            .catch(() => {
-              // A transport failure is an ANSWER too (status 0): the adapters that
-              // surface it set their own error code, the others keep their last
-              // good payload.
-              const answer: SourceAnswer = { ok: false, status: 0, payload: null }
-              applyEffect(pull.apply(answer, currentTick(reason)))
-            })
-            .then(() => {
-              // Every pull of this tick has settled by now: mark the skeleton
-              // resolved if ANY of them produced something renderable (and only
-              // once — a `ready` source is not re-emitted on every poll).
-              if (!resolved) return
-              const patch = statusPatch(getState(), adapter.id)
-              if (Object.keys(patch).length > 0) setState(patch)
-            })
+          void fetch(pull.url, { signal })
+            .then(async res => ({
+              ok: res.ok, status: res.status,
+              payload: await res.json().catch(() => null) as unknown,
+            }))
+            .then(apply, () => apply({ ok: false, status: 0, payload: null }))
+            .catch(error => console.error(`[dsh-widgets] source ${adapter.id} failed`, error))
         }
       }
 
       // A true → false edge is a settled turn; anything else (mount, a config
       // edit, the rail opening) is a `mount`-style pull.
-      const settled = prevRunning.current && !running
-      prevRunning.current = running
+      const settled = prevRunning.current && !turnRunning
+      prevRunning.current = turnRunning
       const schedule = adapter.schedule
       const allowed = schedule.railOpen !== true || live.current.railOpen
       if (allowed && (settled ? schedule.settle === true : schedule.mount !== false)) {
@@ -147,13 +147,14 @@ export function createSourcePoller(deps: SourcePollerDeps): (props: SourcePoller
       }
       document.addEventListener('visibilitychange', onVisible)
       return () => {
+        controller.abort()
         if (timer !== null) window.clearInterval(timer)
         if (retryRef.current !== null) { window.clearTimeout(retryRef.current); retryRef.current = null }
         document.removeEventListener('visibilitychange', onVisible)
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps -- the signatures ARE
       // the dependency list: prefs/state are read live inside the effect.
-    }, [adapter, depsSig, pollSig, running, railDep])
+    }, [adapter, depsSig, pollSig, turnRunning, railDep])
     return null
   }
 }

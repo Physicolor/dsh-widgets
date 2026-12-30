@@ -1,0 +1,18 @@
+{
+  "name": "dsh-widgets-example",
+  "version": "0.0.0",
+  "private": true,
+  "engines": { "dsh": "^0.3.0-rc.1 || ^0.4.0-rc.2 || ^0.4.1-alpha.1" },
+  "files": ["host.js", "cordis.patch.yml", "lib/client.js", "manifest.json", "index.ts", "client.ts", "tsdown.config.ts"],
+  "type": "module",
+  "exports": {
+    ".": "./host.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "external": ["dsh-widgets/client"] }
+  }
+}

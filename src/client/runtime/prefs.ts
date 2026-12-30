@@ -35,8 +35,10 @@ export interface Prefs {
   order: string[]
   apiKey: string
   railOpen: boolean
-  /** Real-time (mouse-Y continuous) magnification; off = discrete focus + CSS transition. */
+  /** Follow both axes continuously, or snap to discrete card positions. */
   realTime: boolean
+  /** Allow the reversible layout optimization on recognized chat builds. */
+  streamLayout: boolean
   /** Peak magnification factor of the hovered card (e.g. 1.2 = 120%). */
   magnify: number
   /** Width of the right-side add panel (px). */
@@ -166,7 +168,7 @@ export const DEFAULT_CORNER_PERCENT = 16
  */
 export function settingsResetPatch(): Pick<Prefs,
   'columns' | 'maxRows' | 'maxWidgets' | 'cardSide' | 'panelPadding' | 'wholeCards'
-  | 'squircle' | 'cornerPercent' | 'realTime' | 'magnify'
+  | 'squircle' | 'cornerPercent' | 'realTime' | 'streamLayout' | 'magnify'
   | 'openShape' | 'animScale' | 'animCurve' | 'animShiftCurve' | 'animBounce' | 'hideStatsLine'> {
   const d = DEFAULTS
   return {
@@ -179,6 +181,7 @@ export function settingsResetPatch(): Pick<Prefs,
     squircle: d.squircle,
     cornerPercent: d.cornerPercent,
     realTime: d.realTime,
+    streamLayout: d.streamLayout,
     magnify: d.magnify,
     openShape: d.openShape,
     animScale: d.animScale,
@@ -204,6 +207,7 @@ const DEFAULTS: Prefs = {
   apiKey: '',
   railOpen: false,
   realTime: false,
+  streamLayout: true,
   magnify: 1.2,
   panelWidth: 500,
   cardConfigs: {},
@@ -236,28 +240,32 @@ export function normalizePrefs(p: Partial<Prefs>): Prefs {
   if (!Number.isFinite(s.panelPadding) || s.panelPadding < 4 || s.panelPadding > 40) s.panelPadding = DEFAULTS.panelPadding
   if (!Number.isFinite(s.cardSide) || s.cardSide < 100 || s.cardSide > 220) s.cardSide = DEFAULTS.cardSide
   // Normalize one persisted entry to a valid instance key. Legacy bare widget
-  // ids (pre-2×2) migrate to their 2×4 instance; unknown entries are dropped.
+  // ids use the legacy parser. A well-formed external key may arrive
+  // before its client plugin. Keep it on disk until the registry is ready.
   const normalizeInstance = (key: string): string => {
+    if (typeof key !== 'string') return ''
     // v1.5.0 leak migration: sys-board shipped with its descriptor missing the
     // sizes list, so the runtime defaulted it to 2×2 while the manifest said
     // 2×4 —users installed a bogus sys-board@2x2. Remap it to the real size.
     if (key === 'sys-board@2x2') key = 'sys-board@2x4'
     const { widgetId, size } = parseInstanceKey(key)
     const w = WIDGETS.find((x) => x.id === widgetId)
-    if (!w) return ''
+    if (!w) return /^[a-z0-9]+(-[a-z0-9]+)*@2x[24]$/.test(key) ? key : ''
     return sizesOf(w).includes(size) ? instanceKey(widgetId, size) : ''
   }
   // Respect the user's installed set exactly —do NOT force-append built-ins
   // back on every load (that kept overflowing the max-widgets cap after the
   // user uninstalled system widgets). Only the first-run path seeds defaults.
   if (!Array.isArray(s.installed)) s.installed = []
-  s.installed = s.installed.map(normalizeInstance).filter((id): id is string => id !== '')
+  s.installed = [...new Set(s.installed.map(normalizeInstance).filter(Boolean))]
   if (!Array.isArray(s.order)) s.order = []
-  s.order = s.order.map(normalizeInstance).filter((id): id is string => id !== '')
+  s.order = [...new Set(s.order.map(normalizeInstance).filter(Boolean))]
+  for (const key of s.installed) if (!s.order.includes(key)) s.order.push(key)
   for (const key of ALL_INSTANCES) if (s.order.indexOf(key) === -1) s.order.push(key)
   if (typeof s.apiKey !== 'string') s.apiKey = ''
   if (typeof s.railOpen !== 'boolean') s.railOpen = DEFAULTS.railOpen
   if (typeof s.realTime !== 'boolean') s.realTime = DEFAULTS.realTime
+  if (typeof s.streamLayout !== 'boolean') s.streamLayout = DEFAULTS.streamLayout
   if (!Number.isFinite(s.magnify) || s.magnify < 1 || s.magnify > 2) s.magnify = DEFAULTS.magnify
   if (!Number.isFinite(s.panelWidth) || s.panelWidth < 260 || s.panelWidth > 760) s.panelWidth = DEFAULTS.panelWidth
   if (typeof s.cardConfigs !== 'object' || s.cardConfigs === null || Array.isArray(s.cardConfigs)) s.cardConfigs = {}
@@ -291,6 +299,31 @@ export function loadState(): Prefs {
   } catch {
     return { ...DEFAULTS, installed: DEFAULT_INSTALLED.slice(), order: ALL_INSTANCES.slice() }
   }
+}
+
+/** Only live registrations count against the visible placement limit. */
+export function registeredPrefs(saved: Prefs): Prefs {
+  const known = new Set(ALL_INSTANCES)
+  return {
+    ...saved,
+    installed: saved.installed.filter(key => known.has(key)),
+    order: saved.order.filter(key => known.has(key)),
+  }
+}
+
+/** Preserve the positions of unloaded plugins across edits to the visible rows.
+ * No new persistence format: a late registration restores the original key. */
+export function mergePrefs(saved: Prefs, patch: Partial<Prefs>): Prefs {
+  const result = { ...saved, ...patch }
+  for (const field of ['installed', 'order'] as const) {
+    if (!patch[field]) continue
+    const next = patch[field].slice()
+    saved[field].forEach((key, index) => {
+      if (!ALL_INSTANCES.includes(key) && !next.includes(key)) next.splice(index, 0, key)
+    })
+    result[field] = next
+  }
+  return result
 }
 
 export function loadSavedAt(): number {

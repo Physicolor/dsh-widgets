@@ -27,11 +27,11 @@ pnpm test
 
 ## 卡片放在自己的插件里
 
-如果这张卡不该合进本仓库，可以做成运行时单元：`registerExternalUnit()` 用同一份规则
-清单，离线审核门是
+从[平均步数示例](examples/steps-per-turn/)开始。`index.ts` 默认导出组件描述符，`client.ts` 具名导出插件的 `apply`。两个插件需要共用宿主加载的 `dsh-widgets/client`。
 
 ```sh
-node scripts/validate-external-unit.mjs <unit-dir>
+node scripts/validate-external-unit.mjs examples/steps-per-turn
+pnpm run build:example
 ```
 
 见 [`docs/workflow/10-third-party-units.md`](docs/workflow/10-third-party-units.md)。
@@ -41,7 +41,7 @@ node scripts/validate-external-unit.mjs <unit-dir>
 ```sh
 pnpm check          # 注册表校验 + tsc，0 错
 pnpm run build      # CSS 闸门读构建产物，必须先构建
-pnpm test           # 全部离线闸门（G1–G14），必须全绿
+pnpm test           # 运行 pnpm test:list 中的全部离线检查
 ```
 
 - **改行为就要配闸门。** 如果修的是产品依赖的规则，加一个小的离线检查
